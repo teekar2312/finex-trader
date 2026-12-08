@@ -1,0 +1,191 @@
+import { db } from "@/lib/db";
+import { decrypt, encrypt } from "@/lib/crypto";
+import type {
+  DisplayMode,
+  PairConfig,
+  RiskConfig,
+  Settings,
+  StrategyConfig,
+  StrategyId,
+  TradingMode,
+} from "@/types";
+
+// Keys that are stored encrypted.
+const ENCRYPTED_KEYS = new Set([
+  "mt5_password",
+  "groq_api_key",
+  "tiingo_token",
+]);
+
+// Masked keys returned to the client (never expose real secrets to browser).
+const SECRET_KEYS = new Set(["mt5_password", "groq_api_key", "tiingo_token"]);
+
+export const DEFAULT_PAIRS: PairConfig[] = [
+  { symbol: "XAUUSD", display: "XAU/USD", targetPips: 25, maxSlPips: 40, pipValue: 10, digits: 2, active: true },
+  { symbol: "EURUSD", display: "EUR/USD", targetPips: 12, maxSlPips: 15, pipValue: 10, digits: 5, active: true },
+  { symbol: "GBPUSD", display: "GBP/USD", targetPips: 20, maxSlPips: 15, pipValue: 10, digits: 5, active: true },
+  { symbol: "USDJPY", display: "USD/JPY", targetPips: 18, maxSlPips: 15, pipValue: 9.1, digits: 3, active: true },
+];
+
+export const DEFAULT_STRATEGIES: StrategyConfig[] = [
+  { id: "breakout15", name: "15-min Breakout (Strategi B)", enabled: true },
+  { id: "fade-spike", name: "Fade the Spike (Strategi A)", enabled: true },
+  { id: "trend-follow", name: "Trend Follow (EMA 9/21 + ATR)", enabled: false },
+  { id: "news-only", name: "News-only (USD high-impact)", enabled: false },
+];
+
+export const DEFAULT_RISK: RiskConfig = {
+  riskPercent: Number(process.env.DEFAULT_RISK_PERCENT) || 0.5,
+  dailyStopPct: 2,
+  weeklyStopPct: 5,
+  maxLeverage: 5,
+  maxMarginUsagePct: 30,
+  maxAggregateRiskPct: 4,
+  ddHalvePct: -5,
+  ddMinPct: -10,
+};
+
+async function loadRaw(): Promise<Record<string, string>> {
+  const rows = await db.setting.findMany();
+  const out: Record<string, string> = {};
+  for (const r of rows) {
+    out[r.key] = r.encrypted ? decrypt(r.value) : r.value;
+  }
+  return out;
+}
+
+function parseJson<T>(v: string | undefined, fallback: T): T {
+  if (!v) return fallback;
+  try {
+    return JSON.parse(v) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+/** Full settings with secrets decrypted (server-side use only). */
+export async function getSettings(): Promise<Settings> {
+  const raw = await loadRaw();
+  const risk: RiskConfig = {
+    riskPercent: num(raw.risk_percent, DEFAULT_RISK.riskPercent),
+    dailyStopPct: num(raw.risk_daily_stop, DEFAULT_RISK.dailyStopPct),
+    weeklyStopPct: num(raw.risk_weekly_stop, DEFAULT_RISK.weeklyStopPct),
+    maxLeverage: num(raw.risk_max_leverage, DEFAULT_RISK.maxLeverage),
+    maxMarginUsagePct: num(raw.risk_max_margin_usage, DEFAULT_RISK.maxMarginUsagePct),
+    maxAggregateRiskPct: num(raw.risk_max_aggregate_risk, DEFAULT_RISK.maxAggregateRiskPct),
+    ddHalvePct: num(raw.risk_dd_halve, DEFAULT_RISK.ddHalvePct),
+    ddMinPct: num(raw.risk_dd_min, DEFAULT_RISK.ddMinPct),
+  };
+  const pairs = parseJson<PairConfig[]>(raw.pairs, DEFAULT_PAIRS);
+  const strategies = parseJson<StrategyConfig[]>(raw.strategies, DEFAULT_STRATEGIES);
+  return {
+    mt5BridgeUrl: raw.mt5_bridge_url || process.env.MT5_BRIDGE_URL || "http://localhost:8787",
+    mt5Login: raw.mt5_login || process.env.MT5_LOGIN || "",
+    mt5Password: raw.mt5_password || process.env.MT5_PASSWORD || "",
+    mt5Server: raw.mt5_server || process.env.MT5_SERVER || "Finex-indo",
+    mt5Path: raw.mt5_path || process.env.MT5_PATH || "",
+    groqApiKey: raw.groq_api_key || process.env.GROQ_API_KEY || "",
+    groqDefaultModel: raw.groq_default_model || process.env.GROQ_DEFAULT_MODEL || "llama-3.3-70b-versatile",
+    ollamaUrl: raw.ollama_url || process.env.OLLAMA_URL || "http://localhost:11434",
+    ollamaDefaultModel: raw.ollama_default_model || process.env.OLLAMA_DEFAULT_MODEL || "llama3.1:8b",
+    tiingoToken: raw.tiingo_token || process.env.TIINGO_API_TOKEN || "",
+    tradingMode: (raw.trading_mode || process.env.TRADING_MODE || "manual") as TradingMode,
+    displayMode: (raw.display_mode || process.env.DISPLAY_MODE || "compact") as DisplayMode,
+    risk,
+    pairs,
+    strategies,
+    session: {
+      autoCloseAtSessionEnd:
+        (raw.session_auto_close ?? process.env.AUTO_CLOSE_SESSION_END ?? "true") === "true",
+      weekendBlock: raw.session_weekend_block !== "false",
+    },
+  };
+}
+
+/** Masked settings safe to send to the browser. */
+export async function getSettingsMasked(): Promise<Settings> {
+  const s = await getSettings();
+  return {
+    ...s,
+    mt5Password: maskIfSet(s.mt5Password),
+    groqApiKey: maskIfSet(s.groqApiKey),
+    tiingoToken: maskIfSet(s.tiingoToken),
+  };
+}
+
+function maskIfSet(v: string): string {
+  if (!v) return "";
+  return "••••" + v.slice(-4);
+}
+
+function num(v: string | undefined, fallback: number): number {
+  if (v === undefined || v === "") return fallback;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+/** Persist a partial settings patch. Secrets are only overwritten when a non-masked value is sent. */
+export async function saveSettings(patch: Partial<Settings>): Promise<void> {
+  const map: Record<string, { value: string; encrypted: boolean } | null> = {};
+
+  const set = (key: string, value: string | undefined, isSecret: boolean) => {
+    if (value === undefined) return;
+    if (isSecret && (value === "" || value.startsWith("••••"))) {
+      // skip: keep existing secret when masked/empty submitted
+      return;
+    }
+    map[key] = {
+      value: isSecret ? encrypt(value) : value,
+      encrypted: isSecret,
+    };
+  };
+
+  set("mt5_bridge_url", patch.mt5BridgeUrl, false);
+  set("mt5_login", patch.mt5Login, false);
+  set("mt5_password", patch.mt5Password, true);
+  set("mt5_server", patch.mt5Server, false);
+  set("mt5_path", patch.mt5Path, false);
+  set("groq_api_key", patch.groqApiKey, true);
+  set("groq_default_model", patch.groqDefaultModel, false);
+  set("ollama_url", patch.ollamaUrl, false);
+  set("ollama_default_model", patch.ollamaDefaultModel, false);
+  set("tiingo_token", patch.tiingoToken, true);
+  set("trading_mode", patch.tradingMode, false);
+  set("display_mode", patch.displayMode, false);
+
+  if (patch.risk) {
+    map["risk_percent"] = { value: String(patch.risk.riskPercent), encrypted: false };
+    map["risk_daily_stop"] = { value: String(patch.risk.dailyStopPct), encrypted: false };
+    map["risk_weekly_stop"] = { value: String(patch.risk.weeklyStopPct), encrypted: false };
+    map["risk_max_leverage"] = { value: String(patch.risk.maxLeverage), encrypted: false };
+    map["risk_max_margin_usage"] = { value: String(patch.risk.maxMarginUsagePct), encrypted: false };
+    map["risk_max_aggregate_risk"] = { value: String(patch.risk.maxAggregateRiskPct), encrypted: false };
+    map["risk_dd_halve"] = { value: String(patch.risk.ddHalvePct), encrypted: false };
+    map["risk_dd_min"] = { value: String(patch.risk.ddMinPct), encrypted: false };
+  }
+
+  if (patch.pairs) {
+    map["pairs"] = { value: JSON.stringify(patch.pairs), encrypted: false };
+  }
+  if (patch.strategies) {
+    map["strategies"] = { value: JSON.stringify(patch.strategies), encrypted: false };
+  }
+  if (patch.session) {
+    map["session_auto_close"] = { value: String(patch.session.autoCloseAtSessionEnd), encrypted: false };
+    map["session_weekend_block"] = { value: String(patch.session.weekendBlock), encrypted: false };
+  }
+
+  for (const [key, entry] of Object.entries(map)) {
+    if (!entry) continue;
+    await db.setting.upsert({
+      where: { key },
+      create: { key, value: entry.value, encrypted: entry.encrypted },
+      update: { value: entry.value, encrypted: entry.encrypted },
+    });
+  }
+}
+
+export function strategyName(id: StrategyId): string {
+  const s = DEFAULT_STRATEGIES.find((x) => x.id === id);
+  return s?.name ?? id;
+}

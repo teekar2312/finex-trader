@@ -1,0 +1,93 @@
+// FINEX Indonesia Trader - Prisma schema (SQLite)
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+/// Application settings (key/value). Encrypted when sensitive (creds).
+model Setting {
+  key       String  @id
+  value     String
+  encrypted Boolean @default(false)
+  updatedAt DateTime @updatedAt
+}
+
+/// Closed and open trades. ticket = MT5 order ticket (unique).
+model Trade {
+  id         Int       @id @default(autoincrement())
+  ticket     Int       @unique
+  symbol     String
+  type       String // BUY | SELL
+  lots       Float
+  openPrice  Float
+  closePrice Float?
+  sl         Float
+  tp         Float
+  openTime   DateTime
+  closeTime  DateTime?
+  profit     Float?
+  status     String // OPEN | CLOSED
+  strategy   String?
+  aiProvider String?
+  aiModel    String?
+  createdAt  DateTime  @default(now())
+}
+
+/// AI-generated trade signals (history of recommendations).
+model Signal {
+  id         Int      @id @default(autoincrement())
+  createdAt  DateTime @default(now())
+  symbol     String
+  action     String // BUY | SELL | HOLD
+  confidence Float
+  entry      Float
+  sl         Float
+  tp         Float
+  lots       Float
+  reasoning  String
+  strategy   String
+  provider   String
+  model      String
+  executed   Boolean  @default(false)
+}
+
+/// Economic calendar / news events (Tiingo).
+model NewsEvent {
+  id         Int      @id @default(autoincrement())
+  externalId String   @unique
+  time       DateTime
+  country    String
+  event      String
+  impact     String // high | medium | low
+  previous   String?
+  forecast   String?
+  actual     String?
+  deviation  Float?
+  phase      Int      @default(0)
+}
+
+/// System & trade logs.
+model Log {
+  id        Int      @id @default(autoincrement())
+  createdAt DateTime @default(now())
+  level     String // info | warn | error
+  category  String // system | trade | session | risk | ai | mt5 | news
+  message   String
+  meta      Json?
+}
+
+model DailyStats {
+  id        Int      @id @default(autoincrement())
+  date      String   @unique // YYYY-MM-DD (UTC)
+  startEquity Float
+  realizedPL  Float    @default(0)
+  tradesCount Int     @default(0)
+  blocked    Boolean  @default(false) // daily stop hit
+  peakEquity Float?
+  updatedAt DateTime @updatedAt
+}
