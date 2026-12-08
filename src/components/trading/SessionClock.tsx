@@ -12,6 +12,8 @@ interface SessionAll {
   overlaps: { name: string; startUtc: number; endUtc: number }[];
   bands: { id: string; name: string; startUtc: number; endUtc: number; color: string; leftPct: number; widthPct: number; wraps: boolean }[];
   overlapBands: { name: string; startUtc: number; endUtc: number; leftPct: number; widthPct: number }[];
+  enabledSessions?: string[];
+  activeEnabledSessions?: string[];
   nowUtc: string;
   nowJakarta: string;
   utcHour: number;
@@ -70,32 +72,41 @@ export function SessionClock() {
       <CardContent className="space-y-3">
         {/* 24h bar */}
         <div className="relative h-10 rounded-md bg-muted overflow-hidden border border-border">
-          {/* session bands */}
-          {data?.bands.map((b) => (
-            <div
-              key={b.id}
-              className="absolute top-0 bottom-0"
-              style={{
-                left: `${b.leftPct}%`,
-                width: `${b.widthPct}%`,
-                backgroundColor: b.color,
-                opacity: 0.45,
-              }}
-              title={`${b.name} ${b.startUtc}:00-${b.endUtc}:00 UTC`}
-            />
-          ))}
-          {data?.bands.filter((b) => b.wraps).map((b) => (
-            <div
-              key={b.id + "-wrap"}
-              className="absolute top-0 bottom-0"
-              style={{
-                left: "0%",
-                width: `${(b.endUtc / 24) * 100}%`,
-                backgroundColor: b.color,
-                opacity: 0.45,
-              }}
-            />
-          ))}
+          {/* session bands — disabled sessions are dimmed + striped */}
+          {data?.bands.map((b) => {
+            const isEnabled = !data?.enabledSessions || data.enabledSessions.length === 0 || data.enabledSessions.includes(b.id);
+            return (
+              <div
+                key={b.id}
+                className="absolute top-0 bottom-0"
+                style={{
+                  left: `${b.leftPct}%`,
+                  width: `${b.widthPct}%`,
+                  backgroundColor: b.color,
+                  opacity: isEnabled ? 0.45 : 0.12,
+                  backgroundImage: isEnabled ? "none" : "repeating-linear-gradient(45deg, transparent, transparent 4px, rgba(255,255,255,0.4) 4px, rgba(255,255,255,0.4) 6px)",
+                }}
+                title={`${b.name} ${b.startUtc}:00-${b.endUtc}:00 UTC${isEnabled ? "" : " (disabled in Settings)"}`}
+              />
+            );
+          })}
+          {data?.bands.filter((b) => b.wraps).map((b) => {
+            const isEnabled = !data?.enabledSessions || data.enabledSessions.length === 0 || data.enabledSessions.includes(b.id);
+            return (
+              <div
+                key={b.id + "-wrap"}
+                className="absolute top-0 bottom-0"
+                style={{
+                  left: "0%",
+                  width: `${(b.endUtc / 24) * 100}%`,
+                  backgroundColor: b.color,
+                  opacity: isEnabled ? 0.45 : 0.12,
+                  backgroundImage: isEnabled ? "none" : "repeating-linear-gradient(45deg, transparent, transparent 4px, rgba(255,255,255,0.4) 4px, rgba(255,255,255,0.4) 6px)",
+                }}
+                title={`${b.name} (wrap) ${b.startUtc}:00-${b.endUtc}:00 UTC${isEnabled ? "" : " (disabled)"}`}
+              />
+            );
+          })}
           {/* overlap bands (darker) */}
           {data?.overlapBands.map((o) => (
             <div
@@ -128,20 +139,27 @@ export function SessionClock() {
           <span>00</span><span>06</span><span>12</span><span>18</span><span>24 UTC</span>
         </div>
 
-        {/* session chips */}
+        {/* session chips — show disabled state */}
         <div className="flex flex-wrap gap-1.5">
           {data?.sessions.map((s) => {
-            const active = data.activeSessions.includes(s.id);
+            const marketOpen = data.activeSessions.includes(s.id);
+            const enabledNow = data.activeEnabledSessions?.includes(s.id);
+            const isEnabled = !data?.enabledSessions || data.enabledSessions.length === 0 || data.enabledSessions.includes(s.id);
             return (
               <Badge
                 key={s.id}
                 variant="outline"
-                className={cn("gap-1", active && "ring-1 ring-offset-0")}
-                style={{ borderColor: s.color, color: active ? s.color : undefined }}
+                className={cn(
+                  "gap-1",
+                  enabledNow && "ring-1 ring-offset-0",
+                  !isEnabled && "line-through opacity-50"
+                )}
+                style={{ borderColor: s.color, color: enabledNow ? s.color : undefined }}
               >
-                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: s.color, opacity: active ? 1 : 0.4 }} />
+                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: s.color, opacity: marketOpen ? 1 : 0.4 }} />
                 {s.name}
                 <span className="opacity-60">{s.startUtc}-{s.endUtc}</span>
+                {!isEnabled && <span className="text-[10px] text-destructive ml-0.5">OFF</span>}
               </Badge>
             );
           })}

@@ -33,7 +33,7 @@ export async function POST(req: Request) {
   const strategy = resolveStrategy(body.strategy, enabledStrategies.length ? enabledStrategies : (["breakout15"] as StrategyId[]));
 
   // gather context
-  const session = getSessionState(new Date());
+  const session = getSessionState(new Date(), s.session.enabledSessions);
   const acctR = await getAccount(s.mt5BridgeUrl);
   const posR = await getPositions(s.mt5BridgeUrl);
   const account = acctR.ok ? acctR.data : null;

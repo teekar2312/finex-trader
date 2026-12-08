@@ -155,6 +155,10 @@ export interface RiskConfig {
 export interface SessionConfig {
   autoCloseAtSessionEnd: boolean;
   weekendBlock: boolean;
+  /** Sessions the user has manually enabled. Trading is only allowed when at
+   *  least one of these enabled sessions is within its UTC window (and not weekend).
+   *  Default: all four enabled. An empty array means "all enabled" (backward-compat). */
+  enabledSessions: ("sydney" | "tokyo" | "london" | "newyork")[];
 }
 
 export interface StrategyConfig {

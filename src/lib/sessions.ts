@@ -43,13 +43,27 @@ function isWeekendUtc(date: Date): boolean {
 
 /**
  * Build the full session state for a given UTC instant.
+ *
+ * `enabledSessions` (optional): if provided, only sessions whose id is in the
+ * list are considered "active" for trading. If undefined or empty, all four
+ * sessions are enabled (backward-compatible default).
  */
-export function getSessionState(nowUtc: Date = new Date()): SessionState {
+export function getSessionState(
+  nowUtc: Date = new Date(),
+  enabledSessions?: string[]
+): SessionState {
   const utcHour =
     nowUtc.getUTCHours() + nowUtc.getUTCMinutes() / 60 + nowUtc.getUTCSeconds() / 3600;
   const weekend = isWeekendUtc(nowUtc);
 
+  // Resolve effective enabled set: empty/undefined => all enabled.
+  const allIds = SESSIONS.map((s) => s.id);
+  const enabledSet = new Set(
+    !enabledSessions || enabledSessions.length === 0 ? allIds : enabledSessions
+  );
+
   const activeSessions = SESSIONS.filter((s) => sessionActiveAt(s, utcHour));
+  const activeEnabledSessions = activeSessions.filter((s) => enabledSet.has(s.id));
   const overlaps = OVERLAPS.filter((o) => overlapActiveAt(o.startUtc, o.endUtc, utcHour));
 
   let tradingAllowed = true;
@@ -58,18 +72,30 @@ export function getSessionState(nowUtc: Date = new Date()): SessionState {
   if (weekend) {
     tradingAllowed = false;
     blockReason = "Weekend (Sat/Sun UTC) - market closed";
-  } else if (activeSessions.length === 0) {
+  } else if (activeEnabledSessions.length === 0) {
     tradingAllowed = false;
-    blockReason = "Outside active trading session";
+    if (activeSessions.length > 0) {
+      // Some session is open in the market but user has disabled it.
+      const open = activeSessions.map((s) => s.name).join(", ");
+      blockReason = `Active session(s) ${open} are disabled in Settings. Enable one of them to trade.`;
+    } else {
+      blockReason = "Outside active trading session";
+    }
   }
 
-  // Find next session opening
+  // Find next session opening (only among enabled sessions).
   let nextSession: SessionState["nextSession"] = null;
-  if (activeSessions.length === 0 && !weekend) {
-    const upcoming = SESSIONS.map((s) => {
-      const at = nextOccurrence(s.startUtc, nowUtc);
-      return { s, at };
-    }).sort((a, b) => a.at.getTime() - b.at.getTime());
+  if (activeEnabledSessions.length === 0 && !weekend) {
+    const upcoming = SESSIONS.filter((s) => enabledSet.has(s.id))
+      .map((s) => {
+        const at = nextOccurrence(s.startUtc, nowUtc);
+        // If the session is currently open in the market but disabled, skip to next day's occurrence.
+        if (sessionActiveAt(s, utcHour) && !enabledSet.has(s.id)) {
+          at.setUTCDate(at.getUTCDate() + 1);
+        }
+        return { s, at };
+      })
+      .sort((a, b) => a.at.getTime() - b.at.getTime());
     if (upcoming.length) nextSession = { name: upcoming[0].s.name, opensAtUtc: upcoming[0].at };
   } else if (weekend) {
     // Next Monday 00:00 UTC (Tokyo open)

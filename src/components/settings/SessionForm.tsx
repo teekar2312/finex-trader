@@ -6,27 +6,74 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
-import { Loader2, Save } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Loader2, Save, CheckCircle2 } from "lucide-react";
 import { useSettings } from "@/hooks/useSettings";
+import { useQuery } from "@tanstack/react-query";
+import { cn } from "@/lib/utils";
+
+type SessionId = "sydney" | "tokyo" | "london" | "newyork";
+
+const SESSION_DEFS: { id: SessionId; name: string; region: string; hours: string; color: string }[] = [
+  { id: "sydney", name: "Sydney", region: "Pasific", hours: "22:00-07:00 UTC", color: "#0891b2" },
+  { id: "tokyo", name: "Tokyo", region: "Asia", hours: "00:00-09:00 UTC", color: "#7c3aed" },
+  { id: "london", name: "London", region: "Europe", hours: "08:00-17:00 UTC", color: "#16a34a" },
+  { id: "newyork", name: "New York", region: "America", hours: "13:00-22:00 UTC", color: "#d97706" },
+];
+
+interface CurrentSession {
+  activeSessions: string[];
+  activeEnabledSessions: string[];
+  enabledSessions: SessionId[];
+  tradingAllowed: boolean;
+  isWeekend: boolean;
+}
 
 export function SessionForm() {
   const { settings, save } = useSettings();
   const [busy, setBusy] = useState(false);
-  const [autoClose, setAutoClose] = useState(settings?.session.autoCloseAtSessionEnd ?? true);
-  const [weekendBlock, setWeekendBlock] = useState(settings?.session.weekendBlock ?? true);
-
+  const [autoClose, setAutoClose] = useState(true);
+  const [weekendBlock, setWeekendBlock] = useState(true);
+  const [enabled, setEnabled] = useState<SessionId[]>(["sydney", "tokyo", "london", "newyork"]);
   const [synced, setSynced] = useState(false);
+
   if (settings && !synced) {
     setAutoClose(settings.session.autoCloseAtSessionEnd);
     setWeekendBlock(settings.session.weekendBlock);
+    setEnabled(
+      settings.session.enabledSessions?.length
+        ? settings.session.enabledSessions
+        : ["sydney", "tokyo", "london", "newyork"]
+    );
     setSynced(true);
   }
 
+  // Live session state — to show "currently open" indicator next to each toggle.
+  const { data: current } = useQuery<CurrentSession>({
+    queryKey: ["session-current"],
+    queryFn: async () => (await fetch("/api/session/current")).json() as Promise<CurrentSession>,
+    refetchInterval: 30000,
+  });
+
+  const toggleSession = (id: SessionId) => {
+    setEnabled((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
+  };
+
   const submit = async () => {
+    if (enabled.length === 0) {
+      toast.error("Pilih minimal satu sesi trading");
+      return;
+    }
     setBusy(true);
     try {
-      const res = await save({ session: { autoCloseAtSessionEnd: autoClose, weekendBlock } });
-      if (res.ok) toast.success("Session settings saved");
+      const res = await save({
+        session: {
+          autoCloseAtSessionEnd: autoClose,
+          weekendBlock,
+          enabledSessions: enabled,
+        },
+      });
+      if (res.ok) toast.success(`Pengaturan sesi disimpan (${enabled.length} sesi aktif)`);
       else toast.error(res.error || "Save failed");
     } finally {
       setBusy(false);
@@ -38,40 +85,92 @@ export function SessionForm() {
       <CardHeader>
         <CardTitle className="dm-text-lg">Trading Sessions (UTC)</CardTitle>
         <CardDescription>
-          Sessions (server UTC, displayed in Asia/Jakarta GMT+7): Sydney 22-07, Tokyo 00-09, London 08-17, New York 13-22.
-          Overlaps: Sydney-Tokyo 00-07, London-New York 13-17.
+          Pilih sesi yang akan diizinkan untuk trading. Sistem hanya menerima order saat minimal
+          satu sesi yang dipilih sedang dalam jendela waktunya (UTC). Overlap: Sydney-Tokyo
+          00-07, London-New York 13-17. Tampilan jam mengikuti Asia/Jakarta GMT+7.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          {[
-            { n: "Sydney (Pasific)", h: "22:00-07:00 UTC", c: "#0891b2" },
-            { n: "Tokyo (Asia)", h: "00:00-09:00 UTC", c: "#7c3aed" },
-            { n: "London (Europe)", h: "08:00-17:00 UTC", c: "#16a34a" },
-            { n: "New York (America)", h: "13:00-22:00 UTC", c: "#d97706" },
-          ].map((s) => (
-            <div key={s.n} className="rounded-md border border-border p-3">
-              <div className="flex items-center gap-2 mb-1">
-                <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: s.c }} />
-                <span className="dm-text-sm font-medium">{s.n}</span>
-              </div>
-              <div className="dm-text-sm text-muted-foreground font-mono">{s.h}</div>
-            </div>
-          ))}
+        {/* Per-session toggles */}
+        <div className="space-y-2">
+          <Label className="dm-text-base">Sesi yang Diizinkan</Label>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {SESSION_DEFS.map((s) => {
+              const isOn = enabled.includes(s.id);
+              const marketOpen = current?.activeSessions?.includes(s.id) ?? false;
+              const tradableNow = current?.activeEnabledSessions?.includes(s.id) ?? false;
+              return (
+                <div
+                  key={s.id}
+                  className={cn(
+                    "rounded-md border p-3 transition-colors",
+                    isOn ? "border-border bg-card" : "border-dashed border-border/60 bg-muted/40 opacity-70"
+                  )}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 mb-1">
+                        <span
+                          className="h-2.5 w-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: s.color, opacity: isOn ? 1 : 0.4 }}
+                        />
+                        <span className="dm-text-sm font-medium truncate">{s.name} ({s.region})</span>
+                      </div>
+                      <div className="dm-text-sm text-muted-foreground font-mono">{s.hours}</div>
+                      <div className="flex flex-wrap gap-1 mt-2">
+                        {marketOpen && (
+                          <Badge
+                            variant="outline"
+                            className={cn(
+                              "text-[10px] h-5",
+                              tradableNow
+                                ? "border-success/40 bg-success/10 text-success"
+                                : "border-muted-foreground/30 bg-muted text-muted-foreground"
+                            )}
+                          >
+                            {tradableNow ? (
+                              <><CheckCircle2 className="h-2.5 w-2.5 mr-0.5" /> open & enabled</>
+                            ) : (
+                              "open in market"
+                            )}
+                          </Badge>
+                        )}
+                        {!isOn && (
+                          <Badge variant="outline" className="text-[10px] h-5 border-destructive/30 text-destructive">
+                            disabled
+                          </Badge>
+                        )}
+                      </div>
+                    </div>
+                    <Switch checked={isOn} onCheckedChange={() => toggleSession(s.id)} aria-label={`Toggle ${s.name}`} />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <p className="dm-text-sm text-muted-foreground">
+            {enabled.length === 4
+              ? "Semua 4 sesi aktif (default)."
+              : `${enabled.length} dari 4 sesi aktif. Trading hanya diizinkan saat salah satu sesi ini sedang buka.`}
+          </p>
         </div>
 
         <div className="flex items-center justify-between rounded-md border border-border p-3">
           <div>
-            <Label className="dm-text-base">Auto-close all positions at session end</Label>
-            <p className="dm-text-sm text-muted-foreground">When the active session window closes (or weekend), flatten all open positions automatically.</p>
+            <Label className="dm-text-base">Auto-close semua posisi saat sesi berakhir</Label>
+            <p className="dm-text-sm text-muted-foreground">
+              Saat tidak ada lagi sesi yang diaktifkan dalam jendela waktunya (atau weekend), tutup semua posisi terbuka.
+            </p>
           </div>
           <Switch checked={autoClose} onCheckedChange={setAutoClose} />
         </div>
 
         <div className="flex items-center justify-between rounded-md border border-border p-3">
           <div>
-            <Label className="dm-text-base">Block trading on weekends (Sat/Sun UTC)</Label>
-            <p className="dm-text-sm text-muted-foreground">No new orders on weekends even if a session window nominally overlaps.</p>
+            <Label className="dm-text-base">Blokir trading di akhir pekan (Sabtu/Minggu UTC)</Label>
+            <p className="dm-text-sm text-muted-foreground">
+              Tidak ada order baru di akhir pekan meskipun ada sesi yang nominalnya buka.
+            </p>
           </div>
           <Switch checked={weekendBlock} onCheckedChange={setWeekendBlock} />
         </div>

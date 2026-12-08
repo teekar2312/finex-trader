@@ -98,6 +98,9 @@ export async function getSettings(): Promise<Settings> {
       autoCloseAtSessionEnd:
         (raw.session_auto_close ?? process.env.AUTO_CLOSE_SESSION_END ?? "true") === "true",
       weekendBlock: raw.session_weekend_block !== "false",
+      enabledSessions: parseJson<string[]>(raw.session_enabled_sessions, ["sydney", "tokyo", "london", "newyork"])
+        .filter((id) => id === "sydney" || id === "tokyo" || id === "london" || id === "newyork") as
+          ("sydney" | "tokyo" | "london" | "newyork")[],
     },
   };
 }
@@ -173,6 +176,11 @@ export async function saveSettings(patch: Partial<Settings>): Promise<void> {
   if (patch.session) {
     map["session_auto_close"] = { value: String(patch.session.autoCloseAtSessionEnd), encrypted: false };
     map["session_weekend_block"] = { value: String(patch.session.weekendBlock), encrypted: false };
+    // Always persist the full enabled list (default to all four if empty).
+    const enabled = patch.session.enabledSessions && patch.session.enabledSessions.length > 0
+      ? patch.session.enabledSessions
+      : ["sydney", "tokyo", "london", "newyork"];
+    map["session_enabled_sessions"] = { value: JSON.stringify(enabled), encrypted: false };
   }
 
   for (const [key, entry] of Object.entries(map)) {

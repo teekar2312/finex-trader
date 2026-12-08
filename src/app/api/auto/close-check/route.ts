@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
  */
 export async function POST() {
   const s = await getSettings();
-  const session = getSessionState(new Date());
+  const session = getSessionState(new Date(), s.session.enabledSessions);
   const actions: string[] = [];
 
   const acctR = await getAccount(s.mt5BridgeUrl);
