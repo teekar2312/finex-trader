@@ -19,23 +19,54 @@ model Setting {
 
 /// Closed and open trades. ticket = MT5 order ticket (unique).
 model Trade {
-  id         Int       @id @default(autoincrement())
-  ticket     Int       @unique
-  symbol     String
-  type       String // BUY | SELL
-  lots       Float
-  openPrice  Float
-  closePrice Float?
-  sl         Float
-  tp         Float
-  openTime   DateTime
-  closeTime  DateTime?
-  profit     Float?
-  status     String // OPEN | CLOSED
-  strategy   String?
-  aiProvider String?
-  aiModel    String?
-  createdAt  DateTime  @default(now())
+  id            Int       @id @default(autoincrement())
+  ticket        Int       @unique
+  symbol        String
+  type          String // BUY | SELL
+  lots          Float
+  openPrice     Float
+  closePrice    Float?
+  sl            Float
+  tp            Float
+  openTime      DateTime
+  closeTime     DateTime?
+  profit        Float?
+  status        String // OPEN | CLOSED | PARTIALLY_CLOSED
+  strategy      String?
+  aiProvider    String?
+  aiModel       String?
+  // Trailing stop tracking
+  trailingActive    Boolean  @default(false)
+  trailingPips      Float?
+  trailingActivationPips Float?
+  // Performance tracking
+  slippagePips  Float?
+  requestLatencyMs Int?
+  // Parent for partial-close chain
+  parentTicket  Int?
+  // Journal
+  notes         String?
+  tags          String?
+  createdAt     DateTime  @default(now())
+}
+
+/// Pending orders (Buy/Sell Stop/Limit). ticket = MT5 order ticket.
+model PendingOrder {
+  id          Int       @id @default(autoincrement())
+  ticket      Int       @unique
+  symbol      String
+  type        String // BUY_STOP | SELL_STOP | BUY_LIMIT | SELL_LIMIT
+  lots        Float
+  price       Float
+  sl          Float
+  tp          Float
+  expiration  DateTime?
+  status      String // ACTIVE | TRIGGERED | CANCELLED | EXPIRED
+  strategy    String?
+  aiProvider  String?
+  aiModel     String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
 }
 
 /// AI-generated trade signals (history of recommendations).
@@ -54,6 +85,14 @@ model Signal {
   provider   String
   model      String
   executed   Boolean  @default(false)
+  // Outcome tracking
+  outcomeTicket Int?
+  outcomeProfit Float?
+  outcome       String? // WIN | LOSS | BE | PENDING
+  // Feedback
+  userRating  String? // GOOD | BAD | null
+  // Calibration tracking (predicted vs actual)
+  calibrationBucket String? // decile bin like "60-70"
 }
 
 /// Economic calendar / news events (Tiingo).
@@ -71,7 +110,7 @@ model NewsEvent {
   phase      Int      @default(0)
 }
 
-/// System & trade logs.
+/// System & trade logs (with hash chain for tamper detection).
 model Log {
   id        Int      @id @default(autoincrement())
   createdAt DateTime @default(now())
@@ -79,6 +118,9 @@ model Log {
   category  String // system | trade | session | risk | ai | mt5 | news
   message   String
   meta      Json?
+  // Immutable audit log: hash chain
+  prevHash  String?
+  hash      String?
 }
 
 model DailyStats {
@@ -90,4 +132,105 @@ model DailyStats {
   blocked    Boolean  @default(false) // daily stop hit
   peakEquity Float?
   updatedAt DateTime @updatedAt
+}
+
+/// Kill switch state (single row, id=1).
+model KillSwitch {
+  id        Int      @id @default(1)
+  active    Boolean  @default(false)
+  reason    String?
+  activatedAt DateTime?
+  activatedBy String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+/// Price alerts (user-defined).
+model PriceAlert {
+  id        Int      @id @default(autoincrement())
+  symbol    String
+  condition String // ABOVE | BELOW
+  price     Float
+  note      String?
+  active    Boolean  @default(true)
+  triggered Boolean  @default(false)
+  triggeredAt DateTime?
+  createdAt DateTime @default(now())
+}
+
+/// Trade journal entries (separate from Trade for future-proofing).
+model TradeJournal {
+  id        Int      @id @default(autoincrement())
+  ticket    Int?
+  symbol    String
+  entryDate DateTime @default(now())
+  setup     String
+  emotion   String
+  lessons   String
+  tags      String
+  rating    Int? // 1-5
+}
+
+/// AI feedback (separate from Signal for general feedback tracking).
+model AiFeedback {
+  id        Int      @id @default(autoincrement())
+  signalId  Int?
+  provider  String
+  model     String
+  rating    String // GOOD | BAD
+  comment   String?
+  createdAt DateTime @default(now())
+}
+
+/// Backtest results.
+model Backtest {
+  id          Int      @id @default(autoincrement())
+  strategy    String
+  symbol      String
+  startDate   DateTime
+  endDate     DateTime
+  initialCapital Float
+  finalCapital   Float
+  totalTrades    Int
+  winRate        Float
+  maxDrawdown    Float
+  profitFactor   Float
+  sharpeRatio    Float
+  equityCurve    String // JSON
+  createdAt      DateTime @default(now())
+}
+
+/// Latency & execution statistics.
+model LatencyStat {
+  id        Int      @id @default(autoincrement())
+  timestamp DateTime @default(now())
+  endpoint  String
+  latencyMs Int
+  slippagePips Float?
+  success   Boolean
+}
+
+/// Notifications sent (Telegram/email).
+model Notification {
+  id        Int      @id @default(autoincrement())
+  channel   String // telegram | email | webhook
+  event     String
+  message   String
+  status    String // SENT | FAILED | PENDING
+  createdAt DateTime @default(now())
+}
+
+/// PIN hash for order execution (2FA-lite).
+/// Stored as bcrypt hash. Empty = no PIN required.
+model PinStore {
+  id        Int      @id @default(1)
+  pinHash   String   @default("")
+  updatedAt DateTime @updatedAt
+}
+
+/// Rate limit tracking (per-minute window).
+model RateLimit {
+  id        Int      @id @default(autoincrement())
+  key       String // "order:XAUUSD" or "order:global"
+  timestamp DateTime @default(now())
 }

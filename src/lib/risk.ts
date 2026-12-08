@@ -1,5 +1,6 @@
 import { db } from "@/lib/db";
-import type { Mt5Account, Mt5Position, PairConfig, RiskConfig, RiskStatus } from "@/types";
+import { correlationWarning } from "@/lib/correlation";
+import type { Mt5Account, Mt5Position, OrderSide, PairConfig, RiskConfig, RiskStatus } from "@/types";
 
 function todayUtcKey(d = new Date()): string {
   return d.toISOString().slice(0, 10);
@@ -166,14 +167,26 @@ export async function computeRiskStatus(
   };
 }
 
-/** Pre-trade safety guard. Returns { ok, reason } */
+/**
+ * Pre-trade safety guard. Returns `{ ok, reason, warning }`.
+ *
+ * `ok: false` blocks the trade with a `reason`. `warning` is a soft notice
+ * (e.g. high correlation with an existing position) — the caller may still
+ * proceed but should surface the message to the user.
+ */
 export function preTradeGuard(
   risk: RiskStatus,
   cfg: RiskConfig,
   newLots: number,
   newStopPips: number,
-  pipValue: number
-): { ok: boolean; reason: string | null } {
+  pipValue: number,
+  correlationCtx?: {
+    positions: Mt5Position[];
+    pairs: PairConfig[];
+    newSymbol: string;
+    newSide: OrderSide;
+  }
+): { ok: boolean; reason: string | null; warning?: string | null } {
   if (risk.dailyBlocked) return { ok: false, reason: `Daily stop hit (-${cfg.dailyStopPct}%). Trading blocked until next day.` };
   if (risk.weeklyBlocked) return { ok: false, reason: `Weekly stop hit (-${cfg.weeklyStopPct}%). Trading blocked until next week.` };
   const newRiskPct = (newStopPips * pipValue * newLots / Math.max(risk.equity, 1)) * 100;
@@ -186,7 +199,17 @@ export function preTradeGuard(
   if (risk.marginUsagePct > cfg.maxMarginUsagePct) {
     return { ok: false, reason: `Margin usage ${risk.marginUsagePct.toFixed(1)}% exceeds max ${cfg.maxMarginUsagePct}%.` };
   }
-  return { ok: true, reason: null };
+  // Soft correlation warning (does not block).
+  let warning: string | null = null;
+  if (correlationCtx) {
+    warning = correlationWarning(
+      correlationCtx.positions,
+      correlationCtx.newSymbol,
+      correlationCtx.newSide,
+      correlationCtx.pairs
+    );
+  }
+  return { ok: true, reason: null, warning };
 }
 
 /** Apply drawdown ladder multiplier to a base lot size. */

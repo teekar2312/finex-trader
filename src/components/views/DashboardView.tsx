@@ -10,9 +10,12 @@ import { OrderForm } from "@/components/trading/OrderForm";
 import { ChartPanel } from "@/components/trading/ChartPanel";
 import { AiSignalCard } from "@/components/trading/AiSignalCard";
 import { NewsCalendar } from "@/components/trading/NewsCalendar";
+import { Watchlist } from "@/components/trading/Watchlist";
+import { LatencyCard } from "@/components/trading/LatencyCard";
+import { KillSwitch } from "@/components/trading/KillSwitch";
 import { Card, CardContent } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
-import type { RiskStatus } from "@/types";
+import type { KillSwitchState, RiskStatus } from "@/types";
 
 export function DashboardView() {
   const riskQ = useQuery<RiskStatus & { bridgeReachable: boolean; openPositions: number }>({
@@ -22,10 +25,38 @@ export function DashboardView() {
   });
   const r = riskQ.data;
 
+  const killQ = useQuery<KillSwitchState>({
+    queryKey: ["kill-switch"],
+    queryFn: async () => {
+      try {
+        const res = await fetch("/api/kill-switch");
+        if (!res.ok) return { active: false };
+        const data = (await res.json()) as Partial<KillSwitchState>;
+        return { active: !!data.active };
+      } catch {
+        return { active: false };
+      }
+    },
+    refetchInterval: 5000,
+  });
+
   return (
     <div className="space-y-4">
-      {/* Row 1: stat cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      {/* Row 0: Watchlist (full width) */}
+      <div className="dm-hide-minimal">
+        <Watchlist />
+      </div>
+
+      {/* Row 0.5: Kill Switch banner (only when active) */}
+      {killQ.data?.active && (
+        <div className="rounded-md border-2 border-destructive bg-destructive text-white px-4 py-2 flex items-center justify-between animate-pulse">
+          <span className="font-semibold">KILL SWITCH ACTIVE — all trading frozen</span>
+          <span className="dm-text-sm opacity-90">Open positions remain. Go to dashboard bottom to release.</span>
+        </div>
+      )}
+
+      {/* Row 1: stat cards (4) + Latency card → 2 rows on small, 5 on lg */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         <StatCard
           icon={<Wallet className="h-4 w-4" />}
           label="Equity"
@@ -53,12 +84,15 @@ export function DashboardView() {
           tone={r && r.leverageUsed > r.maxLeverage ? "bad" : "neutral"}
           sub={`max ${r?.maxLeverage ?? 5}x`}
         />
+        <div className="col-span-2 lg:col-span-1 dm-hide-minimal">
+          <LatencyCard />
+        </div>
       </div>
 
-      {/* Session clock full width */}
+      {/* Row 2: Session clock full width */}
       <SessionClock />
 
-      {/* Row 2: chart 2/3 + order form + AI 1/3 (minimal: chart only, full width) */}
+      {/* Row 3: chart 2/3 + order form + AI 1/3 (minimal: chart only, full width) */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 dm-compact-cols">
         <div className="lg:col-span-2">
           <ChartPanel height={380} />
@@ -69,9 +103,9 @@ export function DashboardView() {
         </div>
       </div>
 
-      {/* Row 3: positions 2/3 + news 1/3 (minimal: positions full width) */}
+      {/* Row 4: positions 2/3 + news 1/3 (minimal: positions full width) */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 dm-compact-cols">
-        <div className="lg:col-span-2">
+        <div className="lg:col-span-2 space-y-4">
           <PositionTable compact />
         </div>
         <div className="space-y-4 dm-hide-minimal">
@@ -79,11 +113,28 @@ export function DashboardView() {
         </div>
       </div>
 
-      {/* Row 4: risk + mt5 status (hidden in minimal — already in topbar & stat cards) */}
+      {/* Row 5: risk + mt5 status (hidden in minimal — already in topbar & stat cards) */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 dm-hide-minimal">
         <RiskPanel />
         <Mt5Status />
       </div>
+
+      {/* Row 6: Kill Switch (full width, always visible at bottom of dashboard) */}
+      <Card className="border-destructive/30">
+        <CardContent className="dm-card">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="dm-text-lg font-semibold text-destructive">Kill Switch</div>
+                <div className="dm-text-sm text-muted-foreground">
+                  Emergency button. Hold 3 seconds to activate. When active, ALL trading is frozen across the app.
+                </div>
+              </div>
+            </div>
+            <KillSwitch />
+          </div>
+        </CardContent>
+      </Card>
     </div>
   );
 }

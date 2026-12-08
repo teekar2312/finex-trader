@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { NewsCalendar } from "@/components/trading/NewsCalendar";
+import { PriceAlerts } from "@/components/trading/PriceAlerts";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
@@ -83,6 +84,7 @@ export function NewsView() {
         </CardContent>
       </Card>
       <NewsCalendar limit={50} />
+      <PriceAlerts />
     </div>
   );
 }

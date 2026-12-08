@@ -8,6 +8,7 @@ import { computeRiskStatus } from "@/lib/risk";
 import { getHighImpactUsd } from "@/lib/tiingo";
 import { db } from "@/lib/db";
 import { log } from "@/lib/log";
+import { withErrorTracking } from "@/lib/error-tracking";
 import type { AiProvider, StrategyId } from "@/types";
 
 export const dynamic = "force-dynamic";
@@ -23,7 +24,7 @@ interface AskBody {
   localFallback?: boolean;
 }
 
-export async function POST(req: Request) {
+export const POST = withErrorTracking(async (req: Request) => {
   const body = (await req.json().catch(() => ({}))) as AskBody;
   const provider: AiProvider = body.provider === "ollama" || body.provider === "ensemble" ? body.provider : "groq";
   const s = await getSettings();
@@ -33,7 +34,7 @@ export async function POST(req: Request) {
   const strategy = resolveStrategy(body.strategy, enabledStrategies.length ? enabledStrategies : (["breakout15"] as StrategyId[]));
 
   // gather context
-  const session = getSessionState(new Date());
+  const session = getSessionState(new Date(), s.session.enabledSessions, s.session.enabledOverlaps);
   const acctR = await getAccount(s.mt5BridgeUrl);
   const posR = await getPositions(s.mt5BridgeUrl);
   const account = acctR.ok ? acctR.data : null;
@@ -121,6 +122,23 @@ export async function POST(req: Request) {
   }
   await log("info", "ai", `AI signal: ${symbol} ${result.signal.action} conf=${result.signal.confidence}`, { provider, model: result.model });
 
+  // AI confidence threshold enforcement.
+  const threshold = s.risk.aiMinConfidence ?? 65;
+  const belowThreshold = result.signal.confidence < threshold;
+  const mode = body.mode ?? s.tradingMode;
+  if (belowThreshold && mode === "full-auto" && result.signal.action !== "HOLD") {
+    return NextResponse.json({
+      ok: false,
+      error: `AI confidence ${result.signal.confidence}% below threshold ${threshold}%`,
+      provider,
+      model: result.model,
+      latencyMs: result.latencyMs,
+      strategy,
+      threshold,
+      belowThreshold: true,
+    }, { status: 400 });
+  }
+
   return NextResponse.json({
     ok: true,
     signal: result.signal,
@@ -128,5 +146,7 @@ export async function POST(req: Request) {
     model: result.model,
     latencyMs: result.latencyMs,
     strategy,
+    threshold,
+    belowThreshold,
   });
-}
+});

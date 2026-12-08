@@ -1,8 +1,10 @@
 "use client";
 
 import { ChartPanel } from "@/components/trading/ChartPanel";
+import { MultiTimeframe } from "@/components/trading/MultiTimeframe";
 import { SessionClock } from "@/components/trading/SessionClock";
 import { Mt5Status } from "@/components/trading/Mt5Status";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Select,
   SelectContent,
@@ -57,7 +59,20 @@ export function ChartView() {
             </div>
           </CardContent>
         </Card>
-        <ChartPanel height={520} />
+
+        <Tabs defaultValue="single">
+          <TabsList>
+            <TabsTrigger value="single">Single TF</TabsTrigger>
+            <TabsTrigger value="multi">Multi-Timeframe</TabsTrigger>
+          </TabsList>
+          <TabsContent value="single" className="mt-3">
+            <ChartPanel height={520} />
+          </TabsContent>
+          <TabsContent value="multi" className="mt-3">
+            <MultiTimeframe />
+          </TabsContent>
+        </Tabs>
+
         <SessionClock />
       </div>
       <div className="space-y-4">

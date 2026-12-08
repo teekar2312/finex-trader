@@ -54,6 +54,14 @@ MT5_SERVER = os.environ.get("MT5_SERVER", "Finex-indo")
 MT5_PATH = os.environ.get("MT5_PATH", "")
 MAGIC_NUMBER = int(os.environ.get("MAGIC_NUMBER", "88421"))
 
+# Optional CORS allowlist: comma-separated list of origins. If unset, allow all
+# (backward-compat). When set, only those origins may call the bridge.
+_ALLOWED_ORIGINS_ENV = os.environ.get("ALLOWED_ORIGINS", "").strip()
+if _ALLOWED_ORIGINS_ENV:
+    ALLOWED_ORIGINS = [o.strip() for o in _ALLOWED_ORIGINS_ENV.split(",") if o.strip()]
+else:
+    ALLOWED_ORIGINS = ["*"]
+
 # Timeframe map (MT5 constants) - defined lazily after mt5 import success.
 TF_MAP: Dict[str, int] = {}
 
@@ -76,11 +84,11 @@ def _build_tf_map() -> None:
 
 _build_tf_map()
 
-app = FastAPI(title="FINEX MT5 Bridge", version="1.0.0")
+app = FastAPI(title="FINEX MT5 Bridge", version="1.1.0")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -176,6 +184,51 @@ class CloseReq(BaseModel):
 
 class CloseAllReq(BaseModel):
     magic: int = MAGIC_NUMBER
+
+
+class ModifyReq(BaseModel):
+    ticket: int
+    sl: float = 0.0
+    tp: float = 0.0
+
+
+class PendingOrderReq(BaseModel):
+    symbol: str
+    type: str  # BUY_STOP | SELL_STOP | BUY_LIMIT | SELL_LIMIT
+    lots: float
+    price: float
+    sl: float = 0.0
+    tp: float = 0.0
+    expiration: Optional[int] = None  # unix seconds
+
+
+class CancelPendingReq(BaseModel):
+    ticket: int
+
+
+class PartialCloseReq(BaseModel):
+    ticket: int
+    volume: float
+
+
+# Pending-order type map (defined lazily after mt5 import success).
+PENDING_TYPE_MAP: Dict[str, Any] = {}
+
+
+def _build_pending_type_map() -> None:
+    global PENDING_TYPE_MAP
+    if mt5 is None:
+        PENDING_TYPE_MAP = {}
+        return
+    PENDING_TYPE_MAP = {
+        "BUY_STOP": mt5.ORDER_TYPE_BUY_STOP,
+        "SELL_STOP": mt5.ORDER_TYPE_SELL_STOP,
+        "BUY_LIMIT": mt5.ORDER_TYPE_BUY_LIMIT,
+        "SELL_LIMIT": mt5.ORDER_TYPE_SELL_LIMIT,
+    }
+
+
+_build_pending_type_map()
 
 
 # ---------------------------------------------------------------------------
@@ -456,9 +509,168 @@ def close_all(req: CloseAllReq) -> Dict[str, Any]:
     return {"ok": True, "closed": closed}
 
 
+@app.post("/modify")
+def modify(req: ModifyReq) -> Dict[str, Any]:
+    """Modify an open position's SL/TP via TRADE_ACTION_SLTP."""
+    if not _login():
+        return {"ok": False, "error": "MT5 not connected"}
+    pos = mt5.positions_get(ticket=req.ticket)
+    if not pos:
+        return {"ok": False, "error": f"position {req.ticket} not found"}
+    p = pos[0]
+    request = {
+        "action": mt5.TRADE_ACTION_SLTP,
+        "symbol": p.symbol,
+        "position": req.ticket,
+        "sl": float(req.sl),
+        "tp": float(req.tp),
+    }
+    result = mt5.order_send(request)
+    if result is None:
+        return {"ok": False, "error": "order_send returned None"}
+    if result.retcode != mt5.TRADE_RETCODE_DONE:
+        return {"ok": False, "error": f"retcode={result.retcode} comment={result.comment}", "retcode": result.retcode}
+    return {"ok": True, "modified": True}
+
+
+@app.post("/pending-order")
+def pending_order(req: PendingOrderReq) -> Dict[str, Any]:
+    """Place a pending (stop/limit) order."""
+    if not _login():
+        return {"ok": False, "error": "MT5 not connected"}
+    info = mt5.symbol_info(req.symbol)
+    if info is None:
+        return {"ok": False, "error": f"symbol {req.symbol} not found"}
+    if not info.visible:
+        if not mt5.symbol_select(req.symbol, True):
+            return {"ok": False, "error": f"cannot select {req.symbol}"}
+    order_type = PENDING_TYPE_MAP.get(req.type.upper())
+    if order_type is None:
+        return {"ok": False, "error": f"unknown pending type {req.type}"}
+    request = {
+        "action": mt5.TRADE_ACTION_PENDING,
+        "symbol": req.symbol,
+        "volume": float(req.lots),
+        "type": order_type,
+        "price": float(req.price),
+        "sl": float(req.sl),
+        "tp": float(req.tp),
+        "magic": MAGIC_NUMBER,
+        "comment": "FINEX-pending",
+        "type_time": mt5.ORDER_TIME_GTC,
+        "type_filling": mt5.ORDER_FILLING_RETURN,
+    }
+    if req.expiration:
+        request["type_time"] = mt5.ORDER_TIME_SPECIFIED
+        request["expiration"] = int(req.expiration)
+    result = mt5.order_send(request)
+    if result is None:
+        return {"ok": False, "error": "order_send returned None"}
+    if result.retcode != mt5.TRADE_RETCODE_DONE:
+        return {"ok": False, "error": f"retcode={result.retcode} comment={result.comment}", "retcode": result.retcode}
+    return {"ok": True, "ticket": result.order, "price": result.price}
+
+
+@app.post("/cancel-pending")
+def cancel_pending(req: CancelPendingReq) -> Dict[str, Any]:
+    """Cancel (delete) a pending order by ticket via TRADE_ACTION_REMOVE."""
+    if not _login():
+        return {"ok": False, "error": "MT5 not connected"}
+    request = {
+        "action": mt5.TRADE_ACTION_REMOVE,
+        "order": int(req.ticket),
+    }
+    result = mt5.order_send(request)
+    if result is None:
+        return {"ok": False, "error": "order_send returned None"}
+    if result.retcode != mt5.TRADE_RETCODE_DONE:
+        return {"ok": False, "error": f"retcode={result.retcode} comment={result.comment}", "retcode": result.retcode}
+    return {"ok": True, "cancelled": True}
+
+
+@app.get("/pending-orders")
+def pending_orders() -> Dict[str, Any]:
+    """Return all active pending orders placed by this terminal."""
+    if not _login():
+        return {"ok": False, "orders": []}
+    orders = mt5.orders_get() or []
+    out = []
+    for o in orders:
+        type_name = "UNKNOWN"
+        for name, val in PENDING_TYPE_MAP.items():
+            if val == o.type:
+                type_name = name
+                break
+        out.append(
+            {
+                "ticket": o.ticket,
+                "symbol": o.symbol,
+                "type": type_name,
+                "volume": o.volume_current,
+                "price": o.price_open,
+                "sl": o.sl,
+                "tp": o.tp,
+                "expiration": o.time_expiration if o.time_expiration else None,
+                "openTime": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(o.time_setup)),
+            }
+        )
+    return {"ok": True, "orders": out}
+
+
+@app.post("/partial-close")
+def partial_close(req: PartialCloseReq) -> Dict[str, Any]:
+    """Partially close a position by sending an opposite deal for `volume` lots."""
+    if not _login():
+        return {"ok": False, "error": "MT5 not connected"}
+    pos = mt5.positions_get(ticket=req.ticket)
+    if not pos:
+        return {"ok": False, "error": f"position {req.ticket} not found"}
+    p = pos[0]
+    info = mt5.symbol_info(p.symbol)
+    tick = mt5.symbol_info_tick(p.symbol)
+    if tick is None or info is None:
+        return {"ok": False, "error": "no market data"}
+    if p.type == mt5.POSITION_TYPE_BUY:
+        order_type = mt5.ORDER_TYPE_SELL
+        price = tick.bid
+    else:
+        order_type = mt5.ORDER_TYPE_BUY
+        price = tick.ask
+    close_vol = float(req.volume)
+    if close_vol >= p.volume:
+        return {"ok": False, "error": f"volume {close_vol} must be less than position volume {p.volume}"}
+    request = {
+        "action": mt5.TRADE_ACTION_DEAL,
+        "symbol": p.symbol,
+        "volume": close_vol,
+        "type": order_type,
+        "position": req.ticket,
+        "price": price,
+        "deviation": 20,
+        "magic": p.magic,
+        "comment": "FINEX-partial-close",
+        "type_time": mt5.ORDER_TIME_GTC,
+        "type_filling": mt5.ORDER_FILLING_IOC,
+    }
+    result = mt5.order_send(request)
+    if result is None or result.retcode != mt5.TRADE_RETCODE_DONE:
+        return {"ok": False, "error": f"partial close failed retcode={getattr(result,'retcode',None)}"}
+    # Re-fetch position to get remaining volume.
+    remaining = 0.0
+    after = mt5.positions_get(ticket=req.ticket)
+    if after:
+        remaining = float(after[0].volume)
+    return {
+        "ok": True,
+        "closed": True,
+        "closePrice": float(result.price) if result.price else float(price),
+        "remainingVolume": remaining,
+    }
+
+
 @app.get("/")
 def root() -> Dict[str, Any]:
-    return {"service": "FINEX MT5 Bridge", "mt5Available": MT5_AVAILABLE, "endpoints": ["/status", "/launch", "/connect", "/account", "/positions", "/symbols", "/candles", "/tick", "/order", "/close", "/close-all"]}
+    return {"service": "FINEX MT5 Bridge", "mt5Available": MT5_AVAILABLE, "endpoints": ["/status", "/launch", "/connect", "/account", "/positions", "/symbols", "/candles", "/tick", "/order", "/close", "/close-all", "/modify", "/pending-order", "/cancel-pending", "/pending-orders", "/partial-close"]}
 
 
 if __name__ == "__main__":

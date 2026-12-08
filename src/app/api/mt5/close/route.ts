@@ -3,6 +3,7 @@ import { getSettings } from "@/lib/settings";
 import { closePosition, getPositions, getTick } from "@/lib/mt5-client";
 import { log } from "@/lib/log";
 import { broadcast } from "@/lib/ws";
+import { notify } from "@/lib/notifications";
 import { db } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
@@ -33,6 +34,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: r.error ?? "Close failed" }, { status: 502 });
   }
 
+  const profit = pos?.profit ?? 0;
   // update trade row
   try {
     await db.trade.updateMany({
@@ -41,14 +43,26 @@ export async function POST(req: Request) {
         status: "CLOSED",
         closeTime: new Date(),
         closePrice,
-        profit: pos?.profit ?? 0,
+        profit,
       },
     });
   } catch {
     // ignore
   }
 
-  await log("info", "trade", `Position closed: ticket ${ticket}`, { profit: pos?.profit ?? 0, closePrice });
+  await log("info", "trade", `Position closed: ticket ${ticket}`, { profit, closePrice });
   broadcast("position", { type: "close", ticket });
-  return NextResponse.json({ ok: true, closed: r.data?.closed ?? false, ticket, profit: pos?.profit ?? 0, closePrice });
+
+  // Telegram notification (best-effort).
+  try {
+    const result = profit > 0 ? "WIN" : profit < 0 ? "LOSS" : "BE";
+    await notify(
+      "order_close",
+      `*Position closed (${result})*\n${pos?.symbol ?? ""} ${pos?.type ?? ""} ${pos?.volume ?? 0} lots @ ${closePrice}\nProfit: ${profit.toFixed(2)}`
+    );
+  } catch {
+    // ignore
+  }
+
+  return NextResponse.json({ ok: true, closed: r.data?.closed ?? false, ticket, profit, closePrice });
 }
