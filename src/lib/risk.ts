@@ -41,22 +41,25 @@ export function openRiskPct(positions: Mt5Position[], pairs: PairConfig[], equit
     const pipValue = pair?.pipValue ?? 10;
     const sl = p.sl && p.sl > 0 ? p.sl : p.openPrice;
     const stopDist = Math.abs(p.openPrice - sl);
-    // convert price distance to pips using pair digits
+    // convert price distance to pips using pair digits.
+    // Forex majors (5-digit): 1 pip = 0.0001. JPY (3-digit): 1 pip = 0.01. Gold (2-digit): 1 pip = 0.1 (10 cents).
     const digits = pair?.digits ?? 5;
-    const pipSize = digits === 3 || digits === 2 ? 0.01 : 0.0001;
+    const pipSize = digits === 3 ? 0.01 : digits === 2 ? 0.1 : 0.0001;
     const stopPips = stopDist / pipSize;
     riskAmount += stopPips * pipValue * p.volume;
   }
   return (riskAmount / equity) * 100;
 }
 
-/** Effective leverage = sum(|notional|) / equity. Notional approximated via openPrice×volume×contract. */
-export function effectiveLeverage(positions: Mt5Position[], equity: number): number {
+/** Effective leverage = sum(|notional|) / equity. Notional = price × volume × contractSize. */
+export function effectiveLeverage(positions: Mt5Position[], pairs: PairConfig[], equity: number): number {
   if (equity <= 0) return 0;
   let notional = 0;
   for (const p of positions) {
-    // crude notional: price × volume × 100000 (standard lot), JPY/gold handled loosely
-    notional += p.openPrice * p.volume * 100000;
+    const pair = pairs.find((x) => x.symbol === p.symbol);
+    // contract size: forex majors = 100,000 units; XAU = 100 oz; JPY = 100,000 units.
+    const contractSize = pair?.symbol?.startsWith("XAU") ? 100 : 100000;
+    notional += p.openPrice * p.volume * contractSize;
   }
   return notional / equity;
 }
@@ -126,7 +129,7 @@ export async function computeRiskStatus(
   const drawdownFromPeakPct = peakEquity > 0 ? ((equity - peakEquity) / peakEquity) * 100 : 0;
 
   const openRisk = openRiskPct(positions, pairs, equity);
-  const lev = effectiveLeverage(positions, equity);
+  const lev = effectiveLeverage(positions, pairs, equity);
   const mu = marginUsagePct(account);
 
   const dailyBlocked = dailyPnlPct <= -cfg.dailyStopPct;

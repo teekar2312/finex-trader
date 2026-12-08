@@ -89,21 +89,25 @@ export async function connectMt5(
 }
 
 export async function getAccount(bridgeUrl: string): Promise<BridgeResponse<Mt5Account | null>> {
-  const r = await call<Mt5Account | null>(bridgeUrl, "/account", { method: "GET" });
+  const r = await call<{ ok: boolean; account?: Mt5Account | null; error?: string }>(bridgeUrl, "/account", { method: "GET" });
   if (!r.reachable) return { ...r, data: null };
-  return r;
+  if (!r.ok || !r.data) return { ok: false, reachable: true, error: r.error ?? "account unavailable", data: null };
+  // Bridge shape: { ok, account: {...} } — unwrap.
+  return { ok: !!r.data.ok, reachable: true, error: r.data.error, data: r.data.account ?? null };
 }
 
 export async function getPositions(bridgeUrl: string): Promise<BridgeResponse<Mt5Position[]>> {
-  const r = await call<Mt5Position[]>(bridgeUrl, "/positions", { method: "GET" });
+  const r = await call<{ ok: boolean; positions?: Mt5Position[]; error?: string }>(bridgeUrl, "/positions", { method: "GET" });
   if (!r.reachable) return { ...r, data: [] };
-  return r;
+  if (!r.ok || !r.data) return { ok: false, reachable: true, error: r.error ?? "positions unavailable", data: [] };
+  return { ok: !!r.data.ok, reachable: true, error: r.data.error, data: r.data.positions ?? [] };
 }
 
 export async function getSymbols(bridgeUrl: string): Promise<BridgeResponse<SymbolInfo[]>> {
-  const r = await call<SymbolInfo[]>(bridgeUrl, "/symbols", { method: "GET" });
+  const r = await call<{ ok: boolean; symbols?: SymbolInfo[]; error?: string }>(bridgeUrl, "/symbols", { method: "GET" });
   if (!r.reachable) return { ...r, data: [] };
-  return r;
+  if (!r.ok || !r.data) return { ok: false, reachable: true, error: r.error ?? "symbols unavailable", data: [] };
+  return { ok: !!r.data.ok, reachable: true, error: r.data.error, data: r.data.symbols ?? [] };
 }
 
 export async function getCandles(
@@ -112,23 +116,25 @@ export async function getCandles(
   timeframe: string,
   count: number
 ): Promise<BridgeResponse<Candle[]>> {
-  const r = await call<Candle[]>(
+  const r = await call<{ ok: boolean; candles?: Candle[]; error?: string }>(
     bridgeUrl,
     `/candles?symbol=${encodeURIComponent(symbol)}&timeframe=${encodeURIComponent(timeframe)}&count=${count}`,
     { method: "GET" }
   );
   if (!r.reachable) return { ...r, data: [] };
-  return r;
+  if (!r.ok || !r.data) return { ok: false, reachable: true, error: r.error ?? "candles unavailable", data: [] };
+  return { ok: !!r.data.ok, reachable: true, error: r.data.error, data: r.data.candles ?? [] };
 }
 
 export async function getTick(bridgeUrl: string, symbol: string): Promise<BridgeResponse<Mt5Tick | null>> {
-  const r = await call<Mt5Tick | null>(
+  const r = await call<{ ok: boolean; tick?: Mt5Tick | null; error?: string }>(
     bridgeUrl,
     `/tick?symbol=${encodeURIComponent(symbol)}`,
     { method: "GET" }
   );
   if (!r.reachable) return { ...r, data: null };
-  return r;
+  if (!r.ok || !r.data) return { ok: false, reachable: true, error: r.error ?? "tick unavailable", data: null };
+  return { ok: !!r.data.ok, reachable: true, error: r.data.error, data: r.data.tick ?? null };
 }
 
 export interface OrderRequest {
@@ -145,27 +151,36 @@ export async function sendOrder(
   bridgeUrl: string,
   order: OrderRequest
 ): Promise<BridgeResponse<{ ticket: number; price: number }>> {
-  return call<{ ticket: number; price: number }>(bridgeUrl, "/order", {
-    method: "POST",
-    body: JSON.stringify(order),
-  });
+  const r = await call<{ ok: boolean; ticket?: number; price?: number; error?: string; retcode?: number }>(
+    bridgeUrl, "/order", { method: "POST", body: JSON.stringify(order) }
+  );
+  if (!r.reachable) return { ...r, data: undefined };
+  if (!r.ok || !r.data) return { ok: false, reachable: true, error: r.error ?? "order failed", data: undefined };
+  if (!r.data.ok) return { ok: false, reachable: true, error: r.data.error ?? `retcode=${r.data.retcode}`, data: undefined };
+  return { ok: true, reachable: true, data: { ticket: r.data.ticket ?? 0, price: r.data.price ?? 0 } };
 }
 
 export async function closePosition(
   bridgeUrl: string,
   ticket: number
 ): Promise<BridgeResponse<{ closed: boolean }>> {
-  return call<{ closed: boolean }>(bridgeUrl, "/close", {
+  const r = await call<{ ok: boolean; closed?: boolean; error?: string }>(bridgeUrl, "/close", {
     method: "POST",
     body: JSON.stringify({ ticket }),
   });
+  if (!r.reachable) return { ...r, data: undefined };
+  if (!r.ok || !r.data) return { ok: false, reachable: true, error: r.error ?? "close failed", data: undefined };
+  return { ok: !!r.data.ok, reachable: true, error: r.data.error, data: { closed: !!r.data.closed } };
 }
 
 export async function closeAll(bridgeUrl: string, magic?: number): Promise<BridgeResponse<{ closed: number }>> {
-  return call<{ closed: number }>(bridgeUrl, "/close-all", {
+  const r = await call<{ ok: boolean; closed?: number; error?: string }>(bridgeUrl, "/close-all", {
     method: "POST",
     body: JSON.stringify({ magic: magic ?? 0 }),
   });
+  if (!r.reachable) return { ...r, data: undefined };
+  if (!r.ok || !r.data) return { ok: false, reachable: true, error: r.error ?? "close-all failed", data: undefined };
+  return { ok: !!r.data.ok, reachable: true, error: r.data.error, data: { closed: r.data.closed ?? 0 } };
 }
 
 /**

@@ -255,14 +255,8 @@ export function newsOnly(ctx: StrategyCtx): StrategyOutput {
   if (inverse) usdUp = !usdUp;
 
   // For USD-quoted pairs: USD up => XAU/EUR/GBP down, USDJPY up
-  const isJpy = ctx.candlesM5.length > 0; // not used for logic, placeholder
-  void isJpy;
-  const symbol = ctx.candlesM5[0] ? "" : "";
-  void symbol;
   const price = ctx.currentPrice;
-  // determine side from symbol: if symbol contains USD as quote (EURUSD, GBPUSD, XAUUSD) -> USD up means SELL
-  // USDJPY -> USD up means BUY
-  // We pass the symbol via ctx.digits heuristics? Better: caller sets pipSize; we infer JPY by digits==3 or price>100 gold
+  // JPY pairs have digits==3; gold (XAUUSD) digits==2 but is USD-quoted (USD up => SELL).
   const jpyLike = ctx.digits === 3;
   const side: "BUY" | "SELL" = usdUp ? (jpyLike ? "BUY" : "SELL") : (jpyLike ? "SELL" : "BUY");
   const stopPips = Math.min(ctx.maxSlPips, jpyLike ? 15 : 20);

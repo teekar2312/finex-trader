@@ -61,7 +61,10 @@ export function OrderForm() {
   }
 
   const equity = riskQ.data?.equity ?? 0;
-  const pipSize = pair?.digits === 2 || pair?.digits === 3 ? 0.01 : 0.0001;
+  // pipSize: forex 5-digit = 0.0001; JPY 3-digit = 0.01; Gold 2-digit = 0.1
+  // (kept for future client-side SL/TP preview; not currently rendered)
+  const pipSize = pair?.digits === 3 ? 0.01 : pair?.digits === 2 ? 0.1 : 0.0001;
+  void pipSize;
   const price = tickQ.data?.tick?.ask ?? 0;
 
   const computedLots = useMemo(() => {
@@ -75,11 +78,6 @@ export function OrderForm() {
   const lots = useManual ? Number(manualLots) || 0 : computedLots;
   const riskAmount = lots * stopPips * (pair?.pipValue ?? 10);
   const riskPct = equity > 0 ? (riskAmount / equity) * 100 : 0;
-
-  const slPrice = price > 0 && pair ? (tradingMode === "manual" ? 0 : 0) : 0; // computed server-side
-  void slPrice;
-  const tpPrice = 0;
-  void tpPrice;
 
   const placeOrder = async (side: "BUY" | "SELL") => {
     if (!session?.tradingAllowed) {

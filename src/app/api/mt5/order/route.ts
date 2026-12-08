@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSettings } from "@/lib/settings";
-import { getAccount, getPositions, sendOrder, MAGIC_NUMBER } from "@/lib/mt5-client";
+import { getAccount, getPositions, getTick, sendOrder, MAGIC_NUMBER } from "@/lib/mt5-client";
 import { getSessionState } from "@/lib/sessions";
 import { computeRiskStatus, positionSize, applyLadder, preTradeGuard } from "@/lib/risk";
 import { log } from "@/lib/log";
@@ -42,9 +42,10 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: `Trading blocked: ${session.blockReason}` }, { status: 403 });
   }
 
-  // 2) Account + positions + risk status
+  // 2) Account + positions + tick (for accurate entry price) + risk status
   const acctR = await getAccount(s.mt5BridgeUrl);
   const posR = await getPositions(s.mt5BridgeUrl);
+  const tickR = await getTick(s.mt5BridgeUrl, symbol);
   const account = acctR.ok ? acctR.data : null;
   const positions = posR.ok ? (posR.data ?? []) : [];
   if (!account) {
@@ -72,11 +73,14 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: guard.reason }, { status: 403 });
   }
 
-  // 5) Compute SL/TP price if not provided
-  const pipSize = pair.digits === 2 || pair.digits === 3 ? 0.01 : 0.0001;
-  const tickR = acctR; // reuse; price from account not available, derive from latest position or use 0
-  void tickR;
-  const refPrice = positions.find((p) => p.symbol === symbol)?.openPrice || account.equity / 1000;
+  // 5) Compute SL/TP price using the latest tick (or midpoint)
+  // pipSize: forex 5-digit = 0.0001; JPY 3-digit = 0.01; Gold 2-digit = 0.1
+  const pipSize = pair.digits === 3 ? 0.01 : pair.digits === 2 ? 0.1 : 0.0001;
+  const tick = tickR.ok ? tickR.data : null;
+  const refPrice = tick ? (side === "BUY" ? tick.ask : tick.bid) : (positions.find((p) => p.symbol === symbol)?.openPrice ?? 0);
+  if (!refPrice || refPrice <= 0) {
+    return NextResponse.json({ error: "Cannot determine entry price: no live tick available" }, { status: 502 });
+  }
   const entryGuess = refPrice;
   let sl = body.sl && body.sl > 0 ? body.sl : 0;
   let tp = body.tp && body.tp > 0 ? body.tp : 0;
