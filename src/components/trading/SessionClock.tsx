@@ -2,23 +2,26 @@
 
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { CheckCircle2, XCircle, Clock } from "lucide-react";
+import { CheckCircle2, XCircle, Clock, GitMerge } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 
 interface SessionAll {
   sessions: { id: string; name: string; region: string; startUtc: number; endUtc: number; color: string }[];
-  overlaps: { name: string; startUtc: number; endUtc: number }[];
+  overlaps: { id: string; name: string; sessions: string[]; startUtc: number; endUtc: number; color: string }[];
   bands: { id: string; name: string; startUtc: number; endUtc: number; color: string; leftPct: number; widthPct: number; wraps: boolean }[];
-  overlapBands: { name: string; startUtc: number; endUtc: number; leftPct: number; widthPct: number }[];
+  overlapBands: { id: string; name: string; startUtc: number; endUtc: number; color: string; leftPct: number; widthPct: number }[];
   enabledSessions?: string[];
+  enabledOverlaps?: string[];
   activeEnabledSessions?: string[];
+  activeEnabledOverlaps?: string[];
   nowUtc: string;
   nowJakarta: string;
   utcHour: number;
   isWeekend: boolean;
   activeSessions: string[];
+  activeOverlaps?: string[];
   tradingAllowed: boolean;
   blockReason: string | null;
 }
@@ -107,15 +110,24 @@ export function SessionClock() {
               />
             );
           })}
-          {/* overlap bands (darker) */}
-          {data?.overlapBands.map((o) => (
-            <div
-              key={o.name}
-              className="absolute top-0 bottom-0 border-x border-white/40"
-              style={{ left: `${o.leftPct}%`, width: `${o.widthPct}%`, backgroundColor: "rgba(15,23,42,0.35)" }}
-              title={`Overlap ${o.name}`}
-            />
-          ))}
+          {/* overlap bands — disabled overlaps are dimmed + striped */}
+          {data?.overlapBands.map((o) => {
+            const isEnabled = !data?.enabledOverlaps || data.enabledOverlaps.length === 0 || data.enabledOverlaps.includes(o.id);
+            return (
+              <div
+                key={o.id}
+                className="absolute top-0 bottom-0 border-x border-white/40"
+                style={{
+                  left: `${o.leftPct}%`,
+                  width: `${o.widthPct}%`,
+                  backgroundColor: o.color,
+                  opacity: isEnabled ? 0.55 : 0.12,
+                  backgroundImage: isEnabled ? "none" : "repeating-linear-gradient(45deg, transparent, transparent 4px, rgba(255,255,255,0.4) 4px, rgba(255,255,255,0.4) 6px)",
+                }}
+                title={`Overlap ${o.name} ${o.startUtc}:00-${o.endUtc}:00 UTC${isEnabled ? "" : " (disabled in Settings)"}`}
+              />
+            );
+          })}
           {/* hour ticks */}
           {Array.from({ length: 24 }).map((_, h) => (
             <div
@@ -164,6 +176,34 @@ export function SessionClock() {
             );
           })}
         </div>
+
+        {/* overlap chips */}
+        {data?.overlaps && data.overlaps.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {data.overlaps.map((o) => {
+              const marketOpen = data.activeOverlaps?.includes(o.id) ?? false;
+              const enabledNow = data.activeEnabledOverlaps?.includes(o.id) ?? false;
+              const isEnabled = !data?.enabledOverlaps || data.enabledOverlaps.length === 0 || data.enabledOverlaps.includes(o.id);
+              return (
+                <Badge
+                  key={o.id}
+                  variant="outline"
+                  className={cn(
+                    "gap-1 border-dashed",
+                      enabledNow && "ring-1 ring-offset-0",
+                      !isEnabled && "line-through opacity-50"
+                  )}
+                  style={{ borderColor: o.color, color: enabledNow ? o.color : undefined }}
+                >
+                  <GitMerge className="h-2.5 w-2.5" style={{ color: o.color }} />
+                  Overlap {o.name}
+                  <span className="opacity-60">{o.startUtc}-{o.endUtc}</span>
+                  {!isEnabled && <span className="text-[10px] text-destructive ml-0.5">OFF</span>}
+                </Badge>
+              );
+            })}
+          </div>
+        )}
 
         <div className="flex items-center justify-between dm-text-sm pt-1 border-t border-border">
           <div className="flex gap-3">

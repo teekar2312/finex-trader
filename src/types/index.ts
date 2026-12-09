@@ -21,7 +21,7 @@ export interface SessionState {
   utcHour: number;       // 0-24 (decimal)
   isWeekend: boolean;    // Sat/Sun in UTC
   activeSessions: SessionInfo[];
-  overlaps: { name: string; sessions: string[]; startUtc: number; endUtc: number }[];
+  overlaps: { id: string; name: string; sessions: string[]; startUtc: number; endUtc: number; color: string }[];
   tradingAllowed: boolean;
   blockReason: string | null;
   nextSession: { name: string; opensAtUtc: Date } | null;
@@ -159,6 +159,11 @@ export interface SessionConfig {
    *  least one of these enabled sessions is within its UTC window (and not weekend).
    *  Default: all four enabled. An empty array means "all enabled" (backward-compat). */
   enabledSessions: ("sydney" | "tokyo" | "london" | "newyork")[];
+  /** Overlap windows the user has manually enabled. Trading is allowed when at
+   *  least one enabled overlap is within its UTC window. Default: both enabled.
+   *  This lets the user restrict trading to high-liquidity windows only (e.g.
+   *  enable only "london-newyork" to trade 13:00-17:00 UTC). */
+  enabledOverlaps: ("sydney-tokyo" | "london-newyork")[];
 }
 
 export interface StrategyConfig {

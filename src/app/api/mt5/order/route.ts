@@ -34,8 +34,8 @@ export async function POST(req: Request) {
   const pair = s.pairs.find((p) => p.symbol.toUpperCase() === symbol);
   if (!pair) return NextResponse.json({ error: `Symbol ${symbol} not configured` }, { status: 400 });
 
-  // 1) Session guard (respect user-enabled sessions)
-  const session = getSessionState(new Date(), s.session.enabledSessions);
+  // 1) Session guard (respect user-enabled sessions AND overlaps)
+  const session = getSessionState(new Date(), s.session.enabledSessions, s.session.enabledOverlaps);
   const fullAuto = body.mode === "full-auto";
   if (!session.tradingAllowed && !(fullAuto && body.bypassSession)) {
     await log("warn", "trade", `Order blocked by session: ${symbol} ${side}`, { reason: session.blockReason });

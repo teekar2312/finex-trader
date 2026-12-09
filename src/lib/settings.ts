@@ -98,9 +98,19 @@ export async function getSettings(): Promise<Settings> {
       autoCloseAtSessionEnd:
         (raw.session_auto_close ?? process.env.AUTO_CLOSE_SESSION_END ?? "true") === "true",
       weekendBlock: raw.session_weekend_block !== "false",
-      enabledSessions: parseJson<string[]>(raw.session_enabled_sessions, ["sydney", "tokyo", "london", "newyork"])
-        .filter((id) => id === "sydney" || id === "tokyo" || id === "london" || id === "newyork") as
-          ("sydney" | "tokyo" | "london" | "newyork")[],
+      // If the key has never been saved (undefined), default to all four. If it
+      // exists but is an empty array, respect that — the user may want to trade
+      // only during overlaps (no individual sessions).
+      enabledSessions: raw.session_enabled_sessions === undefined
+        ? ["sydney", "tokyo", "london", "newyork"] as ("sydney" | "tokyo" | "london" | "newyork")[]
+        : parseJson<string[]>(raw.session_enabled_sessions, [])
+            .filter((id) => id === "sydney" || id === "tokyo" || id === "london" || id === "newyork") as
+              ("sydney" | "tokyo" | "london" | "newyork")[],
+      enabledOverlaps: raw.session_enabled_overlaps === undefined
+        ? ["sydney-tokyo", "london-newyork"] as ("sydney-tokyo" | "london-newyork")[]
+        : parseJson<string[]>(raw.session_enabled_overlaps, [])
+            .filter((id) => id === "sydney-tokyo" || id === "london-newyork") as
+              ("sydney-tokyo" | "london-newyork")[],
     },
   };
 }
@@ -176,11 +186,16 @@ export async function saveSettings(patch: Partial<Settings>): Promise<void> {
   if (patch.session) {
     map["session_auto_close"] = { value: String(patch.session.autoCloseAtSessionEnd), encrypted: false };
     map["session_weekend_block"] = { value: String(patch.session.weekendBlock), encrypted: false };
-    // Always persist the full enabled list (default to all four if empty).
-    const enabled = patch.session.enabledSessions && patch.session.enabledSessions.length > 0
-      ? patch.session.enabledSessions
-      : ["sydney", "tokyo", "london", "newyork"];
-    map["session_enabled_sessions"] = { value: JSON.stringify(enabled), encrypted: false };
+    // Persist the explicit list — including empty array. An empty array means
+    // the user has disabled ALL individual sessions (they may still trade via overlaps).
+    map["session_enabled_sessions"] = {
+      value: JSON.stringify(patch.session.enabledSessions ?? []),
+      encrypted: false,
+    };
+    map["session_enabled_overlaps"] = {
+      value: JSON.stringify(patch.session.enabledOverlaps ?? []),
+      encrypted: false,
+    };
   }
 
   for (const [key, entry] of Object.entries(map)) {

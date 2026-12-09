@@ -8,10 +8,12 @@ export const SESSIONS: SessionInfo[] = [
   { id: "newyork", name: "New York", region: "America", startUtc: 13, endUtc: 22, color: "#d97706" },
 ];
 
-export const OVERLAPS = [
-  { name: "Sydney-Tokyo", sessions: ["sydney", "tokyo"], startUtc: 0, endUtc: 7 },
-  { name: "London-New York", sessions: ["london", "newyork"], startUtc: 13, endUtc: 17 },
+export const OVERLAPS: { id: string; name: string; sessions: string[]; startUtc: number; endUtc: number; color: string }[] = [
+  { id: "sydney-tokyo", name: "Sydney-Tokyo", sessions: ["sydney", "tokyo"], startUtc: 0, endUtc: 7, color: "#0ea5e9" },
+  { id: "london-newyork", name: "London-New York", sessions: ["london", "newyork"], startUtc: 13, endUtc: 17, color: "#db2777" },
 ];
+
+export type OverlapId = "sydney-tokyo" | "london-newyork";
 
 /** Does a session with [start, end) contain the decimal UTC hour? Handles overnight wrap. */
 export function sessionActiveAt(s: SessionInfo, utcHour: number): boolean {
@@ -44,27 +46,45 @@ function isWeekendUtc(date: Date): boolean {
 /**
  * Build the full session state for a given UTC instant.
  *
- * `enabledSessions` (optional): if provided, only sessions whose id is in the
- * list are considered "active" for trading. If undefined or empty, all four
- * sessions are enabled (backward-compatible default).
+ * `enabledSessions` (optional): sessions the user has manually enabled.
+ *   - `undefined` → all four sessions enabled (backward-compat default)
+ *   - `[]` → NO sessions enabled (user wants overlap-only trading)
+ *   - non-empty → only those sessions enabled
+ *
+ * `enabledOverlaps` (optional): same semantics for overlap windows.
+ *
+ * Trading is allowed when at least one of these is currently active:
+ *   - a user-enabled session within its UTC window, OR
+ *   - a user-enabled overlap within its UTC window.
+ *
+ * This means a user can enable ONLY the "London-New York" overlap to restrict
+ * trading to the 13:00-17:00 UTC high-liquidity window, without enabling the
+ * individual London or New York sessions.
  */
 export function getSessionState(
   nowUtc: Date = new Date(),
-  enabledSessions?: string[]
+  enabledSessions?: string[],
+  enabledOverlaps?: string[]
 ): SessionState {
   const utcHour =
     nowUtc.getUTCHours() + nowUtc.getUTCMinutes() / 60 + nowUtc.getUTCSeconds() / 3600;
   const weekend = isWeekendUtc(nowUtc);
 
-  // Resolve effective enabled set: empty/undefined => all enabled.
+  // undefined => all enabled (backward-compat). [] => none. non-empty => only those.
   const allIds = SESSIONS.map((s) => s.id);
-  const enabledSet = new Set(
-    !enabledSessions || enabledSessions.length === 0 ? allIds : enabledSessions
+  const allOverlapIds = OVERLAPS.map((o) => o.id);
+  const enabledSessionSet = new Set(
+    enabledSessions === undefined ? allIds : enabledSessions
+  );
+  const enabledOverlapSet = new Set(
+    enabledOverlaps === undefined ? allOverlapIds : enabledOverlaps
   );
 
   const activeSessions = SESSIONS.filter((s) => sessionActiveAt(s, utcHour));
-  const activeEnabledSessions = activeSessions.filter((s) => enabledSet.has(s.id));
-  const overlaps = OVERLAPS.filter((o) => overlapActiveAt(o.startUtc, o.endUtc, utcHour));
+  const activeEnabledSessions = activeSessions.filter((s) => enabledSessionSet.has(s.id));
+
+  const activeOverlaps = OVERLAPS.filter((o) => overlapActiveAt(o.startUtc, o.endUtc, utcHour));
+  const activeEnabledOverlaps = activeOverlaps.filter((o) => enabledOverlapSet.has(o.id));
 
   let tradingAllowed = true;
   let blockReason: string | null = null;
@@ -72,31 +92,45 @@ export function getSessionState(
   if (weekend) {
     tradingAllowed = false;
     blockReason = "Weekend (Sat/Sun UTC) - market closed";
-  } else if (activeEnabledSessions.length === 0) {
+  } else if (activeEnabledSessions.length === 0 && activeEnabledOverlaps.length === 0) {
     tradingAllowed = false;
+    // Build a helpful reason listing what is open in the market right now.
+    const openBits: string[] = [];
     if (activeSessions.length > 0) {
-      // Some session is open in the market but user has disabled it.
-      const open = activeSessions.map((s) => s.name).join(", ");
-      blockReason = `Active session(s) ${open} are disabled in Settings. Enable one of them to trade.`;
+      openBits.push(`session(s) ${activeSessions.map((s) => s.name).join(", ")}`);
+    }
+    if (activeOverlaps.length > 0) {
+      openBits.push(`overlap(s) ${activeOverlaps.map((o) => o.name).join(", ")}`);
+    }
+    if (openBits.length > 0) {
+      blockReason = `Active ${openBits.join(" and ")} are disabled in Settings. Enable one of them to trade.`;
     } else {
       blockReason = "Outside active trading session";
     }
   }
 
-  // Find next session opening (only among enabled sessions).
+  // Find next opening among enabled sessions OR enabled overlaps.
   let nextSession: SessionState["nextSession"] = null;
-  if (activeEnabledSessions.length === 0 && !weekend) {
-    const upcoming = SESSIONS.filter((s) => enabledSet.has(s.id))
-      .map((s) => {
-        const at = nextOccurrence(s.startUtc, nowUtc);
-        // If the session is currently open in the market but disabled, skip to next day's occurrence.
-        if (sessionActiveAt(s, utcHour) && !enabledSet.has(s.id)) {
-          at.setUTCDate(at.getUTCDate() + 1);
-        }
-        return { s, at };
-      })
-      .sort((a, b) => a.at.getTime() - b.at.getTime());
-    if (upcoming.length) nextSession = { name: upcoming[0].s.name, opensAtUtc: upcoming[0].at };
+  if (activeEnabledSessions.length === 0 && activeEnabledOverlaps.length === 0 && !weekend) {
+    type Cand = { name: string; at: Date };
+    const candidates: Cand[] = [];
+
+    for (const s of SESSIONS) {
+      if (!enabledSessionSet.has(s.id)) continue;
+      const at = nextOccurrence(s.startUtc, nowUtc);
+      // If the session is currently open in the market but disabled, skip to next day.
+      if (sessionActiveAt(s, utcHour)) at.setUTCDate(at.getUTCDate() + 1);
+      candidates.push({ name: s.name, at });
+    }
+    for (const o of OVERLAPS) {
+      if (!enabledOverlapSet.has(o.id)) continue;
+      const at = nextOccurrence(o.startUtc, nowUtc);
+      if (overlapActiveAt(o.startUtc, o.endUtc, utcHour)) at.setUTCDate(at.getUTCDate() + 1);
+      candidates.push({ name: `${o.name} overlap`, at });
+    }
+
+    candidates.sort((a, b) => a.at.getTime() - b.at.getTime());
+    if (candidates.length) nextSession = { name: candidates[0].name, opensAtUtc: candidates[0].at };
   } else if (weekend) {
     // Next Monday 00:00 UTC (Tokyo open)
     const d = new Date(nowUtc);
@@ -117,7 +151,7 @@ export function getSessionState(
     utcHour,
     isWeekend: weekend,
     activeSessions,
-    overlaps,
+    overlaps: activeOverlaps,
     tradingAllowed,
     blockReason,
     nextSession,
