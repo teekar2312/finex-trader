@@ -71,6 +71,7 @@ export async function runBacktest(params: BacktestParams): Promise<BacktestResul
   const series = candles.filter((c) => c.time >= startSec && c.time <= endSec);
 
   let equity = params.initialCapital;
+  let peakEquity = params.initialCapital;
   const equityCurve: { time: string; equity: number }[] = [];
   const simTrades: SimTrade[] = [];
 
@@ -84,8 +85,21 @@ export async function runBacktest(params: BacktestParams): Promise<BacktestResul
   };
   let openPos: OpenPos | null = null;
 
+  /** Drawdown ladder multiplier (matches risk.ts sizeMultiplier). */
+  function ddMultiplier(ddPct: number): number {
+    if (ddPct <= params.riskConfig.ddMinPct) return 0.25;
+    if (ddPct <= params.riskConfig.ddHalvePct) return 0.5;
+    return 1;
+  }
+
   const WARMUP = 30;
   for (let i = WARMUP; i < series.length; i++) {
+    // Stop if equity wiped out.
+    if (equity <= 0) {
+      equityCurve.push({ time: new Date(series[i].time * 1000).toISOString(), equity: 0 });
+      continue;
+    }
+
     const slice = series.slice(Math.max(0, i - 100), i + 1);
     const cur = slice[slice.length - 1];
 
@@ -115,6 +129,7 @@ export async function runBacktest(params: BacktestParams): Promise<BacktestResul
         const profitPips = (exitPrice - openPos.entryPrice) * dir / pipSize;
         const profit = profitPips * pair.pipValue * openPos.lots;
         equity += profit;
+        if (equity > peakEquity) peakEquity = equity;
         simTrades.push({
           side: openPos.side,
           entryTime: openPos.entryTime,
@@ -136,6 +151,16 @@ export async function runBacktest(params: BacktestParams): Promise<BacktestResul
       continue;
     }
 
+    // If equity wiped out, stop opening new trades.
+    if (equity <= 0) {
+      equityCurve.push({ time: new Date(cur.time * 1000).toISOString(), equity: 0 });
+      continue;
+    }
+
+    // Compute drawdown multiplier dynamically.
+    const ddPct = peakEquity > 0 ? ((equity - peakEquity) / peakEquity) * 100 : 0;
+    const mult = ddMultiplier(ddPct);
+
     // Build a strategy context for the slice and ask for a signal.
     const ctx: StrategyCtx = {
       candlesM15: slice,
@@ -150,7 +175,7 @@ export async function runBacktest(params: BacktestParams): Promise<BacktestResul
       equity,
       riskPercent: params.riskConfig.riskPercent,
       pipValue: pair.pipValue,
-      sizeMultiplier: 1,
+      sizeMultiplier: mult,
     };
     let out: StrategyOutput;
     try {
