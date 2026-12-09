@@ -3,8 +3,12 @@ import { getSettings } from "@/lib/settings";
 import { getAccount, getPositions, getTick, sendOrder, MAGIC_NUMBER } from "@/lib/mt5-client";
 import { getSessionState } from "@/lib/sessions";
 import { computeRiskStatus, positionSize, applyLadder, preTradeGuard } from "@/lib/risk";
+import { isKillSwitchActive } from "@/lib/kill-switch";
+import { hasPin, verifyPin } from "@/lib/pin";
+import { checkRateLimit } from "@/lib/rate-limit";
 import { log } from "@/lib/log";
 import { broadcast } from "@/lib/ws";
+import { notify } from "@/lib/notifications";
 import { db } from "@/lib/db";
 import type { OrderSide } from "@/types";
 
@@ -22,21 +26,43 @@ interface OrderBody {
   aiModel?: string;
   bypassSession?: boolean; // ignored for safety unless full-auto
   mode?: string;
+  pin?: string;
 }
 
 export async function POST(req: Request) {
+  const requestStart = Date.now();
   const body = (await req.json().catch(() => ({}))) as OrderBody;
   const symbol = (body.symbol || "").toUpperCase();
   const side: OrderSide = body.type === "SELL" ? "SELL" : "BUY";
   if (!symbol) return NextResponse.json({ error: "symbol required" }, { status: 400 });
 
+  // 0) Kill switch — must be the very first check.
+  if (await isKillSwitchActive()) {
+    return NextResponse.json({ error: "Kill switch is active. Trading disabled." }, { status: 403 });
+  }
+
+  // 0b) Rate limit — global and per-symbol.
+  if (!(await checkRateLimit("order:global", 10))) {
+    return NextResponse.json({ error: "Rate limit: max 10 orders/min" }, { status: 429 });
+  }
+  if (!(await checkRateLimit(`order:${symbol}`, 5))) {
+    return NextResponse.json({ error: `Rate limit: max 5 ${symbol} orders/min` }, { status: 429 });
+  }
+
   const s = await getSettings();
   const pair = s.pairs.find((p) => p.symbol.toUpperCase() === symbol);
   if (!pair) return NextResponse.json({ error: `Symbol ${symbol} not configured` }, { status: 400 });
 
+  // 0c) PIN check (manual + semi-auto only — full-auto bypasses since AI can't have a PIN).
+  const fullAuto = body.mode === "full-auto";
+  if (!fullAuto && await hasPin()) {
+    if (!(await verifyPin(body.pin ?? ""))) {
+      return NextResponse.json({ error: "PIN required or incorrect" }, { status: 403 });
+    }
+  }
+
   // 1) Session guard (respect user-enabled sessions AND overlaps)
   const session = getSessionState(new Date(), s.session.enabledSessions, s.session.enabledOverlaps);
-  const fullAuto = body.mode === "full-auto";
   if (!session.tradingAllowed && !(fullAuto && body.bypassSession)) {
     await log("warn", "trade", `Order blocked by session: ${symbol} ${side}`, { reason: session.blockReason });
     return NextResponse.json({ error: `Trading blocked: ${session.blockReason}` }, { status: 403 });
@@ -66,11 +92,16 @@ export async function POST(req: Request) {
   lots = applyLadder(lots, risk.sizeMultiplier);
   if (lots <= 0) return NextResponse.json({ error: "Computed lot size is zero" }, { status: 400 });
 
-  // 4) Pre-trade guard
-  const guard = preTradeGuard(risk, s.risk, lots, stopPips, pair.pipValue);
+  // 4) Pre-trade guard (with correlation warning)
+  const guard = preTradeGuard(risk, s.risk, lots, stopPips, pair.pipValue, {
+    positions,
+    pairs: s.pairs,
+    newSymbol: symbol,
+    newSide: side,
+  });
   if (!guard.ok) {
     await log("warn", "trade", `Order blocked by risk guard: ${symbol} ${side}`, { reason: guard.reason });
-    return NextResponse.json({ error: guard.reason }, { status: 403 });
+    return NextResponse.json({ error: guard.reason, warning: guard.warning ?? null }, { status: 403 });
   }
 
   // 5) Compute SL/TP price using the latest tick (or midpoint)
@@ -82,6 +113,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Cannot determine entry price: no live tick available" }, { status: 502 });
   }
   const entryGuess = refPrice;
+  const requestedPrice = side === "BUY" ? (tick?.ask ?? refPrice) : (tick?.bid ?? refPrice);
   let sl = body.sl && body.sl > 0 ? body.sl : 0;
   let tp = body.tp && body.tp > 0 ? body.tp : 0;
   if (!sl) sl = side === "BUY" ? entryGuess - stopPips * pipSize : entryGuess + stopPips * pipSize;
@@ -97,15 +129,35 @@ export async function POST(req: Request) {
     deviation: 20,
     magic: MAGIC_NUMBER,
   });
-  if (!orderR.ok || !orderR.data) {
-    await log("error", "trade", `Order send failed: ${symbol} ${side} ${lots}`, { error: orderR.error });
-    return NextResponse.json({ error: orderR.error ?? "Order send failed" }, { status: 502 });
+  const latencyMs = Date.now() - requestStart;
+
+  // Compute slippage (signed: positive = unfavorable for BUY).
+  const ticket = orderR.ok && orderR.data ? orderR.data.ticket : 0;
+  const openPrice = orderR.ok && orderR.data ? orderR.data.price : 0;
+  const slippagePips = openPrice > 0 && requestedPrice > 0
+    ? (side === "BUY" ? (openPrice - requestedPrice) : (requestedPrice - openPrice)) / pipSize
+    : 0;
+
+  // Persist LatencyStat (best-effort).
+  try {
+    await db.latencyStat.create({
+      data: {
+        endpoint: "/mt5/order",
+        latencyMs,
+        slippagePips: Math.round(slippagePips * 100) / 100,
+        success: orderR.ok,
+      },
+    });
+  } catch {
+    // ignore
   }
 
-  const ticket = orderR.data.ticket;
-  const openPrice = orderR.data.price;
+  if (!orderR.ok || !orderR.data) {
+    await log("error", "trade", `Order send failed: ${symbol} ${side} ${lots}`, { error: orderR.error, latencyMs });
+    return NextResponse.json({ error: orderR.error ?? "Order send failed", latencyMs }, { status: 502 });
+  }
 
-  // 7) Persist trade row
+  // 7) Persist trade row (with slippage + latency)
   try {
     await db.trade.create({
       data: {
@@ -121,14 +173,26 @@ export async function POST(req: Request) {
         strategy: body.strategy ?? null,
         aiProvider: body.aiProvider ?? null,
         aiModel: body.aiModel ?? null,
+        slippagePips: Math.round(slippagePips * 100) / 100,
+        requestLatencyMs: latencyMs,
       },
     });
   } catch {
     // ticket may already exist on retry; ignore
   }
 
-  await log("info", "trade", `Order opened: ${symbol} ${side} ${lots} lots @ ${openPrice}`, { ticket, sl, tp });
+  await log("info", "trade", `Order opened: ${symbol} ${side} ${lots} lots @ ${openPrice}`, { ticket, sl, tp, latencyMs, slippagePips });
   broadcast("position", { type: "open", ticket, symbol, side, lots, openPrice });
+
+  // Telegram notification (best-effort).
+  try {
+    await notify(
+      "order_open",
+      `*Order opened*\n${symbol} ${side} ${lots} lots @ ${openPrice}\nSL ${sl} / TP ${tp}\nLatency: ${latencyMs}ms, slippage ${slippagePips.toFixed(1)}p${guard.warning ? `\nWarning: ${guard.warning}` : ""}`
+    );
+  } catch {
+    // ignore
+  }
 
   return NextResponse.json({
     ok: true,
@@ -139,6 +203,9 @@ export async function POST(req: Request) {
     tp,
     side,
     symbol,
+    latencyMs,
+    slippagePips: Math.round(slippagePips * 100) / 100,
     riskPercentUsed: (stopPips * pair.pipValue * lots / Math.max(account.equity, 1)) * 100,
+    warning: guard.warning ?? null,
   });
 }

@@ -12,6 +12,10 @@ import { SignalsView } from "@/components/views/SignalsView";
 import { NewsView } from "@/components/views/NewsView";
 import { SettingsView } from "@/components/views/SettingsView";
 import { LogsView } from "@/components/views/LogsView";
+import { PerformanceView } from "@/components/views/PerformanceView";
+import { BacktestView } from "@/components/views/BacktestView";
+import { AlertsView } from "@/components/views/AlertsView";
+import { HotkeysHelp } from "@/components/trading/HotkeysHelp";
 
 export default function Home() {
   const view = useAppStore((s) => s.view);
@@ -33,8 +37,11 @@ export default function Home() {
             {view === "dashboard" && <DashboardView />}
             {view === "chart" && <ChartView />}
             {view === "positions" && <PositionsView />}
+            {view === "performance" && <PerformanceView />}
             {view === "signals" && <SignalsView />}
+            {view === "backtest" && <BacktestView />}
             {view === "news" && <NewsView />}
+            {view === "alerts" && <AlertsView />}
             {view === "settings" && <SettingsView />}
             {view === "logs" && <LogsView />}
           </main>
@@ -52,11 +59,13 @@ export default function Home() {
               {ws.connected ? "Live" : "Offline"}
             </span>
             <span>UTC server time · Jakarta GMT+7 display</span>
+            <span className="hidden sm:inline opacity-60">Press ? for shortcuts</span>
           </span>
         </div>
       </footer>
 
       <MobileNav />
+      <HotkeysHelp />
     </div>
   );
 }

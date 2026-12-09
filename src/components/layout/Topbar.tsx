@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { Activity, Moon, Sun, Wifi, WifiOff, RefreshCw } from "lucide-react";
+import { Activity, Moon, Sun, Wifi, WifiOff, RefreshCw, Keyboard } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/hooks/useSession";
 import { useMt5Status } from "@/hooks/useMt5Status";
@@ -16,6 +16,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { KillSwitchPill } from "@/components/trading/KillSwitch";
 import { cn } from "@/lib/utils";
 
 interface AccountData {
@@ -37,6 +38,7 @@ export function Topbar() {
   const setTradingMode = useAppStore((s) => s.setTradingMode);
   const displayMode = useAppStore((s) => s.displayMode);
   const setDisplayMode = useAppStore((s) => s.setDisplayMode);
+  const setHotkeysOpen = useAppStore((s) => s.setHotkeysOpen);
 
   const accountQ = useQuery<AccountData>({
     queryKey: ["mt5-account"],
@@ -95,7 +97,9 @@ export function Topbar() {
         <div className="hidden lg:flex items-center gap-1 dm-text-sm text-muted-foreground">
           <span>Jakarta:</span>
           <span className="font-mono text-foreground">
-            {session?.nowJakarta.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "Asia/Jakarta" })}
+            {session?.nowJakarta
+              ? new Date(session.nowJakarta).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "Asia/Jakarta" })
+              : "—"}
           </span>
         </div>
 
@@ -114,6 +118,8 @@ export function Topbar() {
           )}
           <span className="hidden sm:inline">{mt5?.connected ? "MT5 Live" : "MT5 Off"}</span>
         </button>
+
+        <KillSwitchPill />
 
         {/* Equity */}
         <div className="ml-auto flex items-center gap-3">
@@ -147,6 +153,16 @@ export function Topbar() {
               <SelectItem value="minimal">Minimal</SelectItem>
             </SelectContent>
           </Select>
+
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-8 w-8"
+            title="Show keyboard shortcuts (?)"
+            onClick={() => setHotkeysOpen(true)}
+          >
+            <Keyboard className="h-4 w-4" />
+          </Button>
 
           <Button
             variant="ghost"

@@ -183,6 +183,105 @@ export async function closeAll(bridgeUrl: string, magic?: number): Promise<Bridg
   return { ok: !!r.data.ok, reachable: true, error: r.data.error, data: { closed: r.data.closed ?? 0 } };
 }
 
+/** Modify an open position's SL/TP. */
+export async function modifyPosition(
+  bridgeUrl: string,
+  params: { ticket: number; sl: number; tp: number }
+): Promise<BridgeResponse<{ modified: boolean }>> {
+  const r = await call<{ ok: boolean; modified?: boolean; error?: string }>(bridgeUrl, "/modify", {
+    method: "POST",
+    body: JSON.stringify(params),
+  });
+  if (!r.reachable) return { ...r, data: undefined };
+  if (!r.ok || !r.data) return { ok: false, reachable: true, error: r.error ?? "modify failed", data: undefined };
+  return { ok: !!r.data.ok, reachable: true, error: r.data.error, data: { modified: !!r.data.modified } };
+}
+
+/** Place a pending order (stop/limit). */
+export async function placePendingOrder(
+  bridgeUrl: string,
+  params: {
+    symbol: string;
+    type: "BUY_STOP" | "SELL_STOP" | "BUY_LIMIT" | "SELL_LIMIT";
+    lots: number;
+    price: number;
+    sl: number;
+    tp: number;
+    expiration?: number; // unix seconds
+  }
+): Promise<BridgeResponse<{ ticket: number; price: number }>> {
+  const r = await call<{ ok: boolean; ticket?: number; price?: number; error?: string; retcode?: number }>(
+    bridgeUrl,
+    "/pending-order",
+    { method: "POST", body: JSON.stringify(params) }
+  );
+  if (!r.reachable) return { ...r, data: undefined };
+  if (!r.ok || !r.data) return { ok: false, reachable: true, error: r.error ?? "pending-order failed", data: undefined };
+  if (!r.data.ok) return { ok: false, reachable: true, error: r.data.error ?? `retcode=${r.data.retcode}`, data: undefined };
+  return { ok: true, reachable: true, data: { ticket: r.data.ticket ?? 0, price: r.data.price ?? 0 } };
+}
+
+/** Cancel (delete) a pending order by ticket. */
+export async function cancelPendingOrder(
+  bridgeUrl: string,
+  ticket: number
+): Promise<BridgeResponse<{ cancelled: boolean }>> {
+  const r = await call<{ ok: boolean; cancelled?: boolean; error?: string }>(bridgeUrl, "/cancel-pending", {
+    method: "POST",
+    body: JSON.stringify({ ticket }),
+  });
+  if (!r.reachable) return { ...r, data: undefined };
+  if (!r.ok || !r.data) return { ok: false, reachable: true, error: r.error ?? "cancel-pending failed", data: undefined };
+  return { ok: !!r.data.ok, reachable: true, error: r.data.error, data: { cancelled: !!r.data.cancelled } };
+}
+
+/** Get all active pending orders from the bridge. */
+export async function getPendingOrders(bridgeUrl: string): Promise<BridgeResponse<Mt5PendingOrder[]>> {
+  const r = await call<{ ok: boolean; orders?: Mt5PendingOrder[]; error?: string }>(bridgeUrl, "/pending-orders", {
+    method: "GET",
+  });
+  if (!r.reachable) return { ...r, data: [] };
+  if (!r.ok || !r.data) return { ok: false, reachable: true, error: r.error ?? "pending-orders unavailable", data: [] };
+  return { ok: !!r.data.ok, reachable: true, error: r.data.error, data: r.data.orders ?? [] };
+}
+
+/** Partially close a position (reduce volume by `volume` lots). */
+export async function partialClose(
+  bridgeUrl: string,
+  params: { ticket: number; volume: number }
+): Promise<BridgeResponse<{ closed: boolean; closePrice: number; remainingVolume: number }>> {
+  const r = await call<{ ok: boolean; closed?: boolean; closePrice?: number; remainingVolume?: number; error?: string }>(
+    bridgeUrl,
+    "/partial-close",
+    { method: "POST", body: JSON.stringify(params) }
+  );
+  if (!r.reachable) return { ...r, data: undefined };
+  if (!r.ok || !r.data) return { ok: false, reachable: true, error: r.error ?? "partial-close failed", data: undefined };
+  return {
+    ok: !!r.data.ok,
+    reachable: true,
+    error: r.data.error,
+    data: {
+      closed: !!r.data.closed,
+      closePrice: r.data.closePrice ?? 0,
+      remainingVolume: r.data.remainingVolume ?? 0,
+    },
+  };
+}
+
+/** Shape returned by the bridge for pending orders. */
+export interface Mt5PendingOrder {
+  ticket: number;
+  symbol: string;
+  type: string; // BUY_STOP | SELL_STOP | BUY_LIMIT | SELL_LIMIT
+  volume: number;
+  price: number;
+  sl: number;
+  tp: number;
+  expiration: number | null;
+  openTime?: string;
+}
+
 /**
  * Generate deterministic mock candles for preview when the bridge is unreachable.
  * Produces a realistic-looking random walk around a base price.

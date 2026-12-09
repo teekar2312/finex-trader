@@ -15,10 +15,11 @@ const ENCRYPTED_KEYS = new Set([
   "mt5_password",
   "groq_api_key",
   "tiingo_token",
+  "telegram_bot_token",
 ]);
 
 // Masked keys returned to the client (never expose real secrets to browser).
-const SECRET_KEYS = new Set(["mt5_password", "groq_api_key", "tiingo_token"]);
+const SECRET_KEYS = new Set(["mt5_password", "groq_api_key", "tiingo_token", "telegram_bot_token"]);
 
 export const DEFAULT_PAIRS: PairConfig[] = [
   { symbol: "XAUUSD", display: "XAU/USD", targetPips: 25, maxSlPips: 40, pipValue: 10, digits: 2, active: true },
@@ -43,7 +44,21 @@ export const DEFAULT_RISK: RiskConfig = {
   maxAggregateRiskPct: 4,
   ddHalvePct: -5,
   ddMinPct: -10,
+  aiMinConfidence: 65,
 };
+
+/** Telegram events enabled by default. */
+export const DEFAULT_TELEGRAM_EVENTS = [
+  "order_open",
+  "order_close",
+  "sl_hit",
+  "tp_hit",
+  "daily_stop",
+  "bridge_disconnect",
+  "news_upcoming",
+  "ai_signal",
+  "kill_switch",
+];
 
 async function loadRaw(): Promise<Record<string, string>> {
   const rows = await db.setting.findMany();
@@ -75,6 +90,7 @@ export async function getSettings(): Promise<Settings> {
     maxAggregateRiskPct: num(raw.risk_max_aggregate_risk, DEFAULT_RISK.maxAggregateRiskPct),
     ddHalvePct: num(raw.risk_dd_halve, DEFAULT_RISK.ddHalvePct),
     ddMinPct: num(raw.risk_dd_min, DEFAULT_RISK.ddMinPct),
+    aiMinConfidence: num(raw.risk_ai_min_confidence, DEFAULT_RISK.aiMinConfidence),
   };
   const pairs = parseJson<PairConfig[]>(raw.pairs, DEFAULT_PAIRS);
   const strategies = parseJson<StrategyConfig[]>(raw.strategies, DEFAULT_STRATEGIES);
@@ -112,6 +128,12 @@ export async function getSettings(): Promise<Settings> {
             .filter((id) => id === "sydney-tokyo" || id === "london-newyork") as
               ("sydney-tokyo" | "london-newyork")[],
     },
+    telegramBotToken: raw.telegram_bot_token || "",
+    telegramChatId: raw.telegram_chat_id || "",
+    telegramEvents: parseJson<string[]>(
+      raw.telegram_events ?? JSON.stringify(DEFAULT_TELEGRAM_EVENTS),
+      DEFAULT_TELEGRAM_EVENTS
+    ),
   };
 }
 
@@ -123,10 +145,11 @@ export async function getSettingsMasked(): Promise<Settings> {
     mt5Password: maskIfSet(s.mt5Password),
     groqApiKey: maskIfSet(s.groqApiKey),
     tiingoToken: maskIfSet(s.tiingoToken),
+    telegramBotToken: maskIfSet(s.telegramBotToken ?? ""),
   };
 }
 
-function maskIfSet(v: string): string {
+function maskIfSet(v: string | undefined): string {
   if (!v) return "";
   return "••••" + v.slice(-4);
 }
@@ -165,6 +188,8 @@ export async function saveSettings(patch: Partial<Settings>): Promise<void> {
   set("tiingo_token", patch.tiingoToken, true);
   set("trading_mode", patch.tradingMode, false);
   set("display_mode", patch.displayMode, false);
+  set("telegram_bot_token", patch.telegramBotToken, true);
+  set("telegram_chat_id", patch.telegramChatId, false);
 
   if (patch.risk) {
     map["risk_percent"] = { value: String(patch.risk.riskPercent), encrypted: false };
@@ -175,6 +200,7 @@ export async function saveSettings(patch: Partial<Settings>): Promise<void> {
     map["risk_max_aggregate_risk"] = { value: String(patch.risk.maxAggregateRiskPct), encrypted: false };
     map["risk_dd_halve"] = { value: String(patch.risk.ddHalvePct), encrypted: false };
     map["risk_dd_min"] = { value: String(patch.risk.ddMinPct), encrypted: false };
+    map["risk_ai_min_confidence"] = { value: String(patch.risk.aiMinConfidence), encrypted: false };
   }
 
   if (patch.pairs) {
@@ -196,6 +222,10 @@ export async function saveSettings(patch: Partial<Settings>): Promise<void> {
       value: JSON.stringify(patch.session.enabledOverlaps ?? []),
       encrypted: false,
     };
+  }
+
+  if (patch.telegramEvents !== undefined) {
+    map["telegram_events"] = { value: JSON.stringify(patch.telegramEvents), encrypted: false };
   }
 
   for (const [key, entry] of Object.entries(map)) {

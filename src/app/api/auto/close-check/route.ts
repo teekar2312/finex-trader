@@ -4,6 +4,7 @@ import { getSessionState } from "@/lib/sessions";
 import { getAccount, getPositions, closeAll, MAGIC_NUMBER } from "@/lib/mt5-client";
 import { computeRiskStatus } from "@/lib/risk";
 import { log } from "@/lib/log";
+import { notify } from "@/lib/notifications";
 
 export const dynamic = "force-dynamic";
 
@@ -33,6 +34,11 @@ export async function POST() {
       const r = await closeAll(s.mt5BridgeUrl, MAGIC_NUMBER);
       actions.push(`daily-stop-flatten: closed ${r.data?.closed ?? 0}`);
       await log("warn", "risk", "Auto-close: daily stop hit, flattened all positions", { pnl: risk.dailyPnlPct });
+      try {
+        await notify("daily_stop", `*DAILY STOP HIT*\nDaily P&L: ${risk.dailyPnlPct.toFixed(2)}%\nClosed ${r.data?.closed ?? 0} positions.`);
+      } catch {
+        // ignore
+      }
       return NextResponse.json({ ok: true, actions, tradingAllowed: false });
     }
   }

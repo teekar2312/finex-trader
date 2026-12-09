@@ -139,6 +139,10 @@ export interface PairConfig {
   pipValue: number;
   digits: number;
   active: boolean;
+  /** Trailing stop distance in pips (0 or undefined = trailing disabled). */
+  trailingStopPips?: number;
+  /** Profit (in pips) at which trailing stop activates. */
+  trailingActivationPips?: number;
 }
 
 export interface RiskConfig {
@@ -150,6 +154,8 @@ export interface RiskConfig {
   maxAggregateRiskPct: number;
   ddHalvePct: number;
   ddMinPct: number;
+  /** Minimum AI confidence (0-100) required to auto-execute in full-auto mode. */
+  aiMinConfidence: number;
 }
 
 export interface SessionConfig {
@@ -189,4 +195,163 @@ export interface Settings {
   pairs: PairConfig[];
   strategies: StrategyConfig[];
   session: SessionConfig;
+  // ---- Frontend extensions (added by FE agent) ----
+  /** Require explicit confirmation dialog before sending any order. */
+  confirmOrders?: boolean;
+  /** AI minimum confidence threshold (0-100). Below this, signals warn/reject. */
+  aiMinConfidence?: number;
+  /** PIN required for order execution (2FA-lite). */
+  pinEnabled?: boolean;
+  /** Rate limiting on/off + max orders per minute. */
+  rateLimitEnabled?: boolean;
+  maxOrdersPerMinute?: number;
+  /** Session auto-lock after N minutes idle. */
+  sessionTimeoutMin?: number;
+  /** Global trailing-stop toggle + per-pair params. */
+  trailingGlobalEnabled?: boolean;
+  trailingPairs?: { symbol: string; trailingPips: number; activationPips: number }[];
+  /** Telegram notifications. */
+  telegramBotToken?: string;
+  telegramChatId?: string;
+  /** Events that should trigger a notification. */
+  telegramEvents?: string[];
+}
+
+// ---- New shared types (FE agent) ----
+
+export interface KillSwitchState {
+  active: boolean;
+  reason?: string | null;
+  activatedAt?: string | null;
+  activatedBy?: string | null;
+}
+
+export interface BridgeHealth {
+  status: "connected" | "reconnecting" | "disconnected";
+  uptimePct?: number;
+  avgLatencyMs?: number;
+  avgSlippagePips?: number;
+  lastError?: string | null;
+  retryInSec?: number;
+}
+
+export interface LatencySummary {
+  avgLatencyMs: number;
+  p95LatencyMs?: number;
+  avgSlippagePips: number;
+  successRate: number; // 0-1
+  bridgeUptimePct: number;
+  samples?: number;
+  recent?: { timestamp: string; endpoint: string; latencyMs: number; slippagePips?: number; success: boolean }[];
+}
+
+export interface AiPerformanceRow {
+  provider: string;
+  model: string;
+  strategy?: string;
+  total: number;
+  wins: number;
+  losses: number;
+  winRate: number; // 0-1
+  avgConfidence: number; // 0-100
+  calibrationError?: number;
+}
+
+export interface PriceAlertRow {
+  id: number;
+  symbol: string;
+  condition: "ABOVE" | "BELOW";
+  price: number;
+  note?: string | null;
+  active: boolean;
+  triggered: boolean;
+  triggeredAt?: string | null;
+  createdAt: string;
+}
+
+export type PendingOrderType = "BUY_STOP" | "SELL_STOP" | "BUY_LIMIT" | "SELL_LIMIT";
+/** Alias matching PendingOrderType, used by some backend modules. */
+export type PendingType = PendingOrderType;
+
+/** A simulated trade in a backtest (BE-side). */
+export interface SimTrade {
+  side: "BUY" | "SELL";
+  entryTime: number;
+  exitTime: number;
+  entryPrice: number;
+  exitPrice: number;
+  lots: number;
+  profit: number;
+  pips: number;
+  reason: string;
+}
+
+/** Aggregate stats from a backtest (BE-side). */
+export interface BacktestStats {
+  initialCapital: number;
+  finalCapital: number;
+  totalReturnPct: number;
+  totalTrades: number;
+  wins: number;
+  losses: number;
+  winRate: number;
+  maxDrawdownPct: number;
+  profitFactor: number;
+  sharpeRatio: number;
+}
+
+/** Aggregated AI performance report (groups rows + best model). */
+export interface AiPerformanceReport {
+  rows: AiPerformanceRow[];
+  bestModel: AiPerformanceRow | null;
+}
+
+export interface PendingOrderRow {
+  ticket: number;
+  symbol: string;
+  type: PendingOrderType;
+  lots: number;
+  price: number;
+  sl: number;
+  tp: number;
+  expiration?: string | null;
+  status: "ACTIVE" | "TRIGGERED" | "CANCELLED" | "EXPIRED";
+  strategy?: string | null;
+}
+
+export interface TradeJournalRow {
+  id?: number;
+  ticket?: number | null;
+  symbol: string;
+  entryDate?: string;
+  setup: string;
+  emotion: "disciplined" | "fomo" | "revenge" | "patient" | "greedy" | "fearful";
+  lessons: string;
+  tags: string;
+  rating?: number | null; // 1-5
+}
+
+export interface BacktestTrade {
+  time: string;
+  side: "BUY" | "SELL";
+  lots: number;
+  entry: number;
+  exit: number;
+  profit: number;
+}
+
+export interface BacktestResult {
+  strategy: string;
+  symbol: string;
+  startDate: string;
+  endDate: string;
+  initialCapital: number;
+  finalCapital: number;
+  totalTrades: number;
+  winRate: number; // 0-1
+  maxDrawdown: number; // %
+  profitFactor: number;
+  sharpeRatio?: number;
+  equityCurve: { time: string; equity: number }[];
+  trades: BacktestTrade[];
 }

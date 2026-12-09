@@ -5,6 +5,7 @@ import { ThemeProvider } from "next-themes";
 import { useState, useEffect } from "react";
 import { Toaster as SonnerToaster } from "sonner";
 import { useAppStore } from "@/lib/store";
+import { useHotkeys } from "@/hooks/useHotkeys";
 
 export function Providers({ children }: { children: React.ReactNode }) {
   const [client] = useState(
@@ -24,6 +25,31 @@ export function Providers({ children }: { children: React.ReactNode }) {
     el.classList.remove("dark");
     el.style.colorScheme = "light";
   }, [displayMode]);
+
+  // Graceful shutdown — warn user before leaving/closing tab if there are open positions.
+  useEffect(() => {
+    const handler = (e: BeforeUnloadEvent) => {
+      // Cheap synchronous check: read cached open-positions from sessionStorage cache
+      // populated by the PositionTable component. If present and non-empty, warn.
+      try {
+        const cached = sessionStorage.getItem("open-positions-count");
+        if (cached && Number(cached) > 0) {
+          e.preventDefault();
+          // Browsers ignore custom text but require returnValue to be set.
+          e.returnValue = "You have open positions on a REAL account. Are you sure you want to leave?";
+          return e.returnValue;
+        }
+      } catch {
+        // sessionStorage may be unavailable; skip the check.
+      }
+      return undefined;
+    };
+    window.addEventListener("beforeunload", handler);
+    return () => window.removeEventListener("beforeunload", handler);
+  }, []);
+
+  // Global hotkeys (? for help, b/s/x/m/d, etc.)
+  useHotkeys();
 
   return (
     <QueryClientProvider client={client}>

@@ -121,6 +121,23 @@ export async function POST(req: Request) {
   }
   await log("info", "ai", `AI signal: ${symbol} ${result.signal.action} conf=${result.signal.confidence}`, { provider, model: result.model });
 
+  // AI confidence threshold enforcement.
+  const threshold = s.risk.aiMinConfidence ?? 65;
+  const belowThreshold = result.signal.confidence < threshold;
+  const mode = body.mode ?? s.tradingMode;
+  if (belowThreshold && mode === "full-auto" && result.signal.action !== "HOLD") {
+    return NextResponse.json({
+      ok: false,
+      error: `AI confidence ${result.signal.confidence}% below threshold ${threshold}%`,
+      provider,
+      model: result.model,
+      latencyMs: result.latencyMs,
+      strategy,
+      threshold,
+      belowThreshold: true,
+    }, { status: 400 });
+  }
+
   return NextResponse.json({
     ok: true,
     signal: result.signal,
@@ -128,5 +145,7 @@ export async function POST(req: Request) {
     model: result.model,
     latencyMs: result.latencyMs,
     strategy,
+    threshold,
+    belowThreshold,
   });
 }

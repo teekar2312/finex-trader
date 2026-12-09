@@ -1,15 +1,6 @@
 "use client";
 
-import {
-  LayoutDashboard,
-  CandlestickChart,
-  ListOrdered,
-  Sparkles,
-  Newspaper,
-  Settings as SettingsIcon,
-  ScrollText,
-  TrendingUp,
-} from "lucide-react";
+import { LayoutDashboard, CandlestickChart, ListOrdered, Sparkles, Newspaper, Settings as SettingsIcon, ScrollText, TrendingUp, Trophy, FlaskConical, Bell } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAppStore, type ViewId } from "@/lib/store";
 
@@ -17,8 +8,11 @@ const NAV: { id: ViewId; label: string; idLabel: string; icon: React.ElementType
   { id: "dashboard", label: "Dashboard", idLabel: "Dasbor", icon: LayoutDashboard },
   { id: "chart", label: "Chart", idLabel: "Grafik", icon: CandlestickChart },
   { id: "positions", label: "Positions", idLabel: "Posisi", icon: ListOrdered },
+  { id: "performance", label: "Performance", idLabel: "Performa", icon: Trophy },
   { id: "signals", label: "AI Signals", idLabel: "Sinyal AI", icon: Sparkles },
+  { id: "backtest", label: "Backtest", idLabel: "Backtest", icon: FlaskConical },
   { id: "news", label: "News", idLabel: "Berita", icon: Newspaper },
+  { id: "alerts", label: "Alerts", idLabel: "Alert", icon: Bell },
   { id: "settings", label: "Settings", idLabel: "Pengaturan", icon: SettingsIcon },
   { id: "logs", label: "Logs", idLabel: "Log", icon: ScrollText },
 ];
@@ -79,9 +73,11 @@ export function Sidebar() {
 export function MobileNav() {
   const view = useAppStore((s) => s.view);
   const setView = useAppStore((s) => s.setView);
+  // On mobile, show the most important 5 to avoid clutter.
+  const MOBILE_NAV = NAV.filter((n) => ["dashboard", "chart", "positions", "signals", "settings"].includes(n.id));
   return (
     <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 border-t border-border bg-card flex justify-around dm-text-sm">
-      {NAV.map((item) => {
+      {MOBILE_NAV.map((item) => {
         const Icon = item.icon;
         const active = view === item.id;
         return (
