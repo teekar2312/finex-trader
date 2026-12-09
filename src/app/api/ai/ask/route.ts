@@ -8,6 +8,7 @@ import { computeRiskStatus } from "@/lib/risk";
 import { getHighImpactUsd } from "@/lib/tiingo";
 import { db } from "@/lib/db";
 import { log } from "@/lib/log";
+import { withErrorTracking } from "@/lib/error-tracking";
 import type { AiProvider, StrategyId } from "@/types";
 
 export const dynamic = "force-dynamic";
@@ -23,7 +24,7 @@ interface AskBody {
   localFallback?: boolean;
 }
 
-export async function POST(req: Request) {
+export const POST = withErrorTracking(async (req: Request) => {
   const body = (await req.json().catch(() => ({}))) as AskBody;
   const provider: AiProvider = body.provider === "ollama" || body.provider === "ensemble" ? body.provider : "groq";
   const s = await getSettings();
@@ -148,4 +149,4 @@ export async function POST(req: Request) {
     threshold,
     belowThreshold,
   });
-}
+});

@@ -54,3 +54,7 @@ server.log
 /skills/
 # Database (local trade data)
 db/
+
+# Internal tool outputs
+tool-results/
+.zscripts/

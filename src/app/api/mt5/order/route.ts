@@ -10,6 +10,7 @@ import { log } from "@/lib/log";
 import { broadcast } from "@/lib/ws";
 import { notify } from "@/lib/notifications";
 import { db } from "@/lib/db";
+import { withErrorTracking } from "@/lib/error-tracking";
 import type { OrderSide } from "@/types";
 
 export const dynamic = "force-dynamic";
@@ -29,7 +30,7 @@ interface OrderBody {
   pin?: string;
 }
 
-export async function POST(req: Request) {
+export const POST = withErrorTracking(async (req: Request) => {
   const requestStart = Date.now();
   const body = (await req.json().catch(() => ({}))) as OrderBody;
   const symbol = (body.symbol || "").toUpperCase();
@@ -208,4 +209,4 @@ export async function POST(req: Request) {
     riskPercentUsed: (stopPips * pair.pipValue * lots / Math.max(account.equity, 1)) * 100,
     warning: guard.warning ?? null,
   });
-}
+});
