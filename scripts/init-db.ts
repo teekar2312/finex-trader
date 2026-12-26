@@ -20,7 +20,12 @@ async function main() {
     risk: DEFAULT_RISK,
     pairs: DEFAULT_PAIRS,
     strategies: DEFAULT_STRATEGIES,
-    session: { autoCloseAtSessionEnd: true, weekendBlock: true },
+    session: {
+      autoCloseAtSessionEnd: true,
+      weekendBlock: true,
+      enabledSessions: ["sydney", "tokyo", "london", "newyork"],
+      enabledOverlaps: ["sydney-tokyo", "london-newyork"],
+    },
   });
 
   await log("info", "system", "Database initialized with default settings");

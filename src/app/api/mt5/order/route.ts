@@ -1,8 +1,11 @@
 import { NextResponse } from "next/server";
 import { getSettings } from "@/lib/settings";
-import { getAccount, getPositions, getTick, sendOrder, MAGIC_NUMBER } from "@/lib/mt5-client";
+import { getAccount, getPositions, getTick, getCandles, sendOrder, MAGIC_NUMBER } from "@/lib/mt5-client";
 import { getSessionState } from "@/lib/sessions";
 import { computeRiskStatus, positionSize, applyLadder, preTradeGuard } from "@/lib/risk";
+import { checkSpread, pipSizeForDigits } from "@/lib/spread-guard";
+import { dynamicStops } from "@/lib/atr";
+import { checkNewsBlackout } from "@/lib/news-blackout";
 import { isKillSwitchActive } from "@/lib/kill-switch";
 import { hasPin, verifyPin } from "@/lib/pin";
 import { checkRateLimit } from "@/lib/rate-limit";
@@ -82,11 +85,67 @@ export const POST = withErrorTracking(async (req: Request) => {
     );
   }
 
+  // 2b) News blackout per-pair: block entries near high-impact releases
+  //     affecting the pair's currencies (news-only strategy is exempt).
+  if (s.risk.newsBlackoutEnabled !== false) {
+    const blackout = await checkNewsBlackout(symbol, {
+      beforeMin: s.risk.newsBlackoutBeforeMin ?? 30,
+      afterMin: s.risk.newsBlackoutAfterMin ?? 2,
+      exempt: body.strategy === "news-only",
+    });
+    if (blackout.blocked) {
+      await log("warn", "news", `Order blocked by news blackout: ${symbol} ${side}`, { reason: blackout.reason });
+      return NextResponse.json({ error: blackout.reason, blockedBy: "news-blackout" }, { status: 403 });
+    }
+  }
+
+  // 2c) Spread guard: reject entries when the spread eats too much of the target.
+  const tick = tickR.ok ? tickR.data : null;
+  if (tick && (s.risk.maxSpreadPctOfTarget ?? 0) > 0) {
+    const spread = checkSpread({
+      bid: tick.bid,
+      ask: tick.ask,
+      digits: pair.digits,
+      targetPips: pair.targetPips,
+      maxSpreadPctOfTarget: s.risk.maxSpreadPctOfTarget,
+    });
+    if (!spread.ok) {
+      await log("warn", "risk", `Order blocked by spread guard: ${symbol}`, {
+        spreadPips: spread.spreadPips,
+        maxAllowedPips: spread.maxAllowedPips,
+      });
+      return NextResponse.json(
+        { error: spread.reason, blockedBy: "spread-guard", spreadPips: spread.spreadPips, maxSpreadPips: spread.maxAllowedPips },
+        { status: 403 }
+      );
+    }
+  }
+
   const risk = await computeRiskStatus(account, positions, s.pairs, s.risk);
 
-  // 3) Determine lots: explicit > computed from risk
+  // 3) Determine lots: explicit > computed from risk.
+  //    Stop distance: ATR-based dynamic SL/TP when enabled, else fixed pips.
+  const pipSize = pipSizeForDigits(pair.digits);
+  let stopPips = body.stopPips && body.stopPips > 0 ? body.stopPips : pair.maxSlPips;
+  let targetPips = pair.targetPips;
+  let atrInfo: { slPips: number; tpPips: number; atrPips: number } | null = null;
+  if (s.risk.atrSlEnabled && !body.sl) {
+    const candR = await getCandles(s.mt5BridgeUrl, symbol, "M15", 60);
+    if (candR.ok && candR.data && candR.data.length >= 10) {
+      atrInfo = dynamicStops({
+        candles: candR.data,
+        atrPeriod: s.risk.atrPeriod ?? 14,
+        atrSlMultiplier: s.risk.atrSlMultiplier ?? 1.5,
+        atrTpMultiplier: s.risk.atrTpMultiplier ?? 1.0,
+        pipSize,
+        maxSlPips: pair.maxSlPips,
+        targetPips: pair.targetPips,
+      });
+      stopPips = atrInfo.slPips;
+      targetPips = atrInfo.tpPips;
+    }
+  }
   let lots = body.lots && body.lots > 0 ? body.lots : 0;
-  const stopPips = body.stopPips && body.stopPips > 0 ? body.stopPips : pair.maxSlPips;
   if (!lots) {
     lots = positionSize(account.equity, s.risk.riskPercent, stopPips, pair.pipValue);
   }
@@ -107,8 +166,6 @@ export const POST = withErrorTracking(async (req: Request) => {
 
   // 5) Compute SL/TP price using the latest tick (or midpoint)
   // pipSize: forex 5-digit = 0.0001; JPY 3-digit = 0.01; Gold 2-digit = 0.1
-  const pipSize = pair.digits === 3 ? 0.01 : pair.digits === 2 ? 0.1 : 0.0001;
-  const tick = tickR.ok ? tickR.data : null;
   const refPrice = tick ? (side === "BUY" ? tick.ask : tick.bid) : (positions.find((p) => p.symbol === symbol)?.openPrice ?? 0);
   if (!refPrice || refPrice <= 0) {
     return NextResponse.json({ error: "Cannot determine entry price: no live tick available" }, { status: 502 });
@@ -118,7 +175,7 @@ export const POST = withErrorTracking(async (req: Request) => {
   let sl = body.sl && body.sl > 0 ? body.sl : 0;
   let tp = body.tp && body.tp > 0 ? body.tp : 0;
   if (!sl) sl = side === "BUY" ? entryGuess - stopPips * pipSize : entryGuess + stopPips * pipSize;
-  if (!tp) tp = side === "BUY" ? entryGuess + pair.targetPips * pipSize : entryGuess - pair.targetPips * pipSize;
+  if (!tp) tp = side === "BUY" ? entryGuess + targetPips * pipSize : entryGuess - targetPips * pipSize;
 
   // 6) Send to bridge (broker-side stops mandatory)
   const orderR = await sendOrder(s.mt5BridgeUrl, {
@@ -207,6 +264,9 @@ export const POST = withErrorTracking(async (req: Request) => {
     latencyMs,
     slippagePips: Math.round(slippagePips * 100) / 100,
     riskPercentUsed: (stopPips * pair.pipValue * lots / Math.max(account.equity, 1)) * 100,
+    stopPips,
+    targetPips,
+    atr: atrInfo,
     warning: guard.warning ?? null,
   });
 });

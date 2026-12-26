@@ -234,3 +234,21 @@ model RateLimit {
   key       String // "order:XAUUSD" or "order:global"
   timestamp DateTime @default(now())
 }
+
+/// Historical candles persisted from the MT5 bridge for backtesting.
+/// Synced via /api/mt5/sync-candles and /api/auto/candle-sync.
+model CandleBar {
+  id        Int      @id @default(autoincrement())
+  symbol    String
+  timeframe String // M1 | M5 | M15 | H1
+  time      DateTime
+  open      Float
+  high      Float
+  low       Float
+  close     Float
+  volume    Float
+  createdAt DateTime @default(now())
+
+  @@unique([symbol, timeframe, time])
+  @@index([symbol, timeframe, time])
+}

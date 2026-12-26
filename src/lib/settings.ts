@@ -45,6 +45,22 @@ export const DEFAULT_RISK: RiskConfig = {
   ddHalvePct: -5,
   ddMinPct: -10,
   aiMinConfidence: 65,
+  // Spread guard: block entry when spread > 30% of target profit pips.
+  maxSpreadPctOfTarget: 30,
+  // Max holding time for scalps: auto-close after 60 minutes (0 = off).
+  maxHoldMinutes: 60,
+  // Weekend gap protection: flatten everything Friday 21:30 UTC.
+  weekendFlatEnabled: true,
+  weekendFlatHourUtc: 21.5,
+  // ATR-based dynamic SL/TP (off by default; fixed pips per pair otherwise).
+  atrSlEnabled: false,
+  atrPeriod: 14,
+  atrSlMultiplier: 1.5,
+  atrTpMultiplier: 1.0,
+  // News blackout: block entries 30 min before / 2 min after high-impact news.
+  newsBlackoutEnabled: true,
+  newsBlackoutBeforeMin: 30,
+  newsBlackoutAfterMin: 2,
 };
 
 /** Telegram events enabled by default. */
@@ -91,6 +107,17 @@ export async function getSettings(): Promise<Settings> {
     ddHalvePct: num(raw.risk_dd_halve, DEFAULT_RISK.ddHalvePct),
     ddMinPct: num(raw.risk_dd_min, DEFAULT_RISK.ddMinPct),
     aiMinConfidence: num(raw.risk_ai_min_confidence, DEFAULT_RISK.aiMinConfidence),
+    maxSpreadPctOfTarget: num(raw.risk_max_spread_pct, DEFAULT_RISK.maxSpreadPctOfTarget ?? 30),
+    maxHoldMinutes: num(raw.risk_max_hold_min, DEFAULT_RISK.maxHoldMinutes ?? 60),
+    weekendFlatEnabled: (raw.risk_weekend_flat ?? String(DEFAULT_RISK.weekendFlatEnabled ?? true)) === "true",
+    weekendFlatHourUtc: num(raw.risk_weekend_flat_hour, DEFAULT_RISK.weekendFlatHourUtc ?? 21.5),
+    atrSlEnabled: (raw.risk_atr_sl_enabled ?? String(DEFAULT_RISK.atrSlEnabled ?? false)) === "true",
+    atrPeriod: num(raw.risk_atr_period, DEFAULT_RISK.atrPeriod ?? 14),
+    atrSlMultiplier: num(raw.risk_atr_sl_mult, DEFAULT_RISK.atrSlMultiplier ?? 1.5),
+    atrTpMultiplier: num(raw.risk_atr_tp_mult, DEFAULT_RISK.atrTpMultiplier ?? 1.0),
+    newsBlackoutEnabled: (raw.risk_news_blackout ?? String(DEFAULT_RISK.newsBlackoutEnabled ?? true)) === "true",
+    newsBlackoutBeforeMin: num(raw.risk_news_blackout_before, DEFAULT_RISK.newsBlackoutBeforeMin ?? 30),
+    newsBlackoutAfterMin: num(raw.risk_news_blackout_after, DEFAULT_RISK.newsBlackoutAfterMin ?? 2),
   };
   const pairs = parseJson<PairConfig[]>(raw.pairs, DEFAULT_PAIRS);
   const strategies = parseJson<StrategyConfig[]>(raw.strategies, DEFAULT_STRATEGIES);
@@ -201,6 +228,28 @@ export async function saveSettings(patch: Partial<Settings>): Promise<void> {
     map["risk_dd_halve"] = { value: String(patch.risk.ddHalvePct), encrypted: false };
     map["risk_dd_min"] = { value: String(patch.risk.ddMinPct), encrypted: false };
     map["risk_ai_min_confidence"] = { value: String(patch.risk.aiMinConfidence), encrypted: false };
+    if (patch.risk.maxSpreadPctOfTarget !== undefined)
+      map["risk_max_spread_pct"] = { value: String(patch.risk.maxSpreadPctOfTarget), encrypted: false };
+    if (patch.risk.maxHoldMinutes !== undefined)
+      map["risk_max_hold_min"] = { value: String(patch.risk.maxHoldMinutes), encrypted: false };
+    if (patch.risk.weekendFlatEnabled !== undefined)
+      map["risk_weekend_flat"] = { value: String(patch.risk.weekendFlatEnabled), encrypted: false };
+    if (patch.risk.weekendFlatHourUtc !== undefined)
+      map["risk_weekend_flat_hour"] = { value: String(patch.risk.weekendFlatHourUtc), encrypted: false };
+    if (patch.risk.atrSlEnabled !== undefined)
+      map["risk_atr_sl_enabled"] = { value: String(patch.risk.atrSlEnabled), encrypted: false };
+    if (patch.risk.atrPeriod !== undefined)
+      map["risk_atr_period"] = { value: String(patch.risk.atrPeriod), encrypted: false };
+    if (patch.risk.atrSlMultiplier !== undefined)
+      map["risk_atr_sl_mult"] = { value: String(patch.risk.atrSlMultiplier), encrypted: false };
+    if (patch.risk.atrTpMultiplier !== undefined)
+      map["risk_atr_tp_mult"] = { value: String(patch.risk.atrTpMultiplier), encrypted: false };
+    if (patch.risk.newsBlackoutEnabled !== undefined)
+      map["risk_news_blackout"] = { value: String(patch.risk.newsBlackoutEnabled), encrypted: false };
+    if (patch.risk.newsBlackoutBeforeMin !== undefined)
+      map["risk_news_blackout_before"] = { value: String(patch.risk.newsBlackoutBeforeMin), encrypted: false };
+    if (patch.risk.newsBlackoutAfterMin !== undefined)
+      map["risk_news_blackout_after"] = { value: String(patch.risk.newsBlackoutAfterMin), encrypted: false };
   }
 
   if (patch.pairs) {

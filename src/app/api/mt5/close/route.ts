@@ -4,6 +4,7 @@ import { closePosition, getPositions, getTick } from "@/lib/mt5-client";
 import { log } from "@/lib/log";
 import { broadcast } from "@/lib/ws";
 import { notify } from "@/lib/notifications";
+import { generateAutoJournal } from "@/lib/journal-auto";
 import { db } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
@@ -52,6 +53,40 @@ export async function POST(req: Request) {
 
   await log("info", "trade", `Position closed: ticket ${ticket}`, { profit, closePrice });
   broadcast("position", { type: "close", ticket });
+
+  // AI auto-journal (fire-and-forget; never blocks the close flow).
+  // Best-effort: pull the stored trade row for strategy/openTime metadata.
+  try {
+    const tradeRow = await db.trade.findFirst({ where: { ticket } });
+    if (tradeRow) {
+      const aiProvider: "groq" | "ollama" = s.groqApiKey ? "groq" : "ollama";
+      void generateAutoJournal(
+        {
+          ticket,
+          symbol: tradeRow.symbol,
+          type: tradeRow.type,
+          lots: tradeRow.lots,
+          openPrice: tradeRow.openPrice,
+          closePrice: closePrice || tradeRow.openPrice,
+          profit,
+          strategy: tradeRow.strategy,
+          openTime: tradeRow.openTime,
+          closeTime: new Date(),
+          sl: tradeRow.sl,
+          tp: tradeRow.tp,
+        },
+        {
+          provider: aiProvider,
+          groqKey: s.groqApiKey,
+          groqModel: s.groqDefaultModel,
+          ollamaUrl: s.ollamaUrl,
+          ollamaModel: s.ollamaDefaultModel,
+        }
+      ).catch(() => {});
+    }
+  } catch {
+    // ignore — journaling is optional
+  }
 
   // Telegram notification (best-effort).
   try {

@@ -3,6 +3,8 @@ import { getSettings } from "@/lib/settings";
 import { getAccount, getPositions, getTick, placePendingOrder, cancelPendingOrder, MAGIC_NUMBER } from "@/lib/mt5-client";
 import { getSessionState } from "@/lib/sessions";
 import { computeRiskStatus, positionSize, applyLadder, preTradeGuard } from "@/lib/risk";
+import { checkSpread } from "@/lib/spread-guard";
+import { checkNewsBlackout } from "@/lib/news-blackout";
 import { isKillSwitchActive } from "@/lib/kill-switch";
 import { hasPin, verifyPin } from "@/lib/pin";
 import { checkRateLimit } from "@/lib/rate-limit";
@@ -95,6 +97,41 @@ export async function POST(req: Request) {
       );
     }
 
+    // 2b) News blackout per-pair (news-only strategy exempt).
+    if (s.risk.newsBlackoutEnabled !== false) {
+      const blackout = await checkNewsBlackout(symbol, {
+        beforeMin: s.risk.newsBlackoutBeforeMin ?? 30,
+        afterMin: s.risk.newsBlackoutAfterMin ?? 2,
+        exempt: body.strategy === "news-only",
+      });
+      if (blackout.blocked) {
+        await log("warn", "news", `Pending order blocked by news blackout: ${symbol} ${ptype}`, { reason: blackout.reason });
+        return NextResponse.json({ error: blackout.reason, blockedBy: "news-blackout" }, { status: 403 });
+      }
+    }
+
+    // 2c) Spread guard on the live tick.
+    const tick = tickR.ok ? tickR.data : null;
+    if (tick && (s.risk.maxSpreadPctOfTarget ?? 0) > 0) {
+      const spread = checkSpread({
+        bid: tick.bid,
+        ask: tick.ask,
+        digits: pair.digits,
+        targetPips: pair.targetPips,
+        maxSpreadPctOfTarget: s.risk.maxSpreadPctOfTarget,
+      });
+      if (!spread.ok) {
+        await log("warn", "risk", `Pending order blocked by spread guard: ${symbol}`, {
+          spreadPips: spread.spreadPips,
+          maxAllowedPips: spread.maxAllowedPips,
+        });
+        return NextResponse.json(
+          { error: spread.reason, blockedBy: "spread-guard", spreadPips: spread.spreadPips },
+          { status: 403 }
+        );
+      }
+    }
+
     const risk = await computeRiskStatus(account, positions, s.pairs, s.risk);
 
     // 3) Lots + stop distance
@@ -132,6 +169,7 @@ export async function POST(req: Request) {
 
     // Use tick only for sanity logging; refPrice is the pending price.
     void tickR;
+    void tick;
 
     // 6) Place pending order via bridge.
     const r = await placePendingOrder(s.mt5BridgeUrl, {

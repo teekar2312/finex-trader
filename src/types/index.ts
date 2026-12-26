@@ -156,6 +156,33 @@ export interface RiskConfig {
   ddMinPct: number;
   /** Minimum AI confidence (0-100) required to auto-execute in full-auto mode. */
   aiMinConfidence: number;
+  // ---- Spread guard ----
+  /** Max spread as % of target profit pips (0 = disabled). Default 30. */
+  maxSpreadPctOfTarget?: number;
+  // ---- Max holding time ----
+  /** Auto-close positions older than N minutes (0 = disabled). Default 60. */
+  maxHoldMinutes?: number;
+  // ---- Weekend gap protection ----
+  /** Flatten all positions before the weekend (Friday cutoff). Default true. */
+  weekendFlatEnabled?: boolean;
+  /** Friday UTC hour (decimal) after which positions are flattened. Default 21.5 (21:30). */
+  weekendFlatHourUtc?: number;
+  // ---- ATR-based dynamic SL/TP ----
+  /** Use ATR-based SL/TP instead of fixed pips. Default false. */
+  atrSlEnabled?: boolean;
+  /** ATR lookback period (candles). Default 14. */
+  atrPeriod?: number;
+  /** SL = ATR x multiplier, clamped to [5, maxSlPips]. Default 1.5. */
+  atrSlMultiplier?: number;
+  /** TP = ATR x multiplier, clamped to [8, targetPips x 1.5]. Default 1.0. */
+  atrTpMultiplier?: number;
+  // ---- News blackout ----
+  /** Block entries near high-impact news affecting the pair's currencies. Default true. */
+  newsBlackoutEnabled?: boolean;
+  /** Minutes before a high-impact event when entries are blocked. Default 30. */
+  newsBlackoutBeforeMin?: number;
+  /** Minutes after release still blocked (Phase 1 no-entry zone). Default 2. */
+  newsBlackoutAfterMin?: number;
 }
 
 export interface SessionConfig {
@@ -218,6 +245,86 @@ export interface Settings {
 }
 
 // ---- New shared types (FE agent) ----
+
+/** Spread guard check result. */
+export interface SpreadCheck {
+  ok: boolean;
+  spreadPips: number;
+  maxAllowedPips: number;
+  reason?: string;
+}
+
+/** ATR-based dynamic stop result (pips). */
+export interface DynamicStops {
+  slPips: number;
+  tpPips: number;
+  atrPips: number;
+}
+
+/** One row of the attribution matrix (strategy x session x symbol). */
+export interface AttributionRow {
+  key: string;
+  strategy: string;
+  session: string;
+  symbol: string;
+  trades: number;
+  wins: number;
+  winRate: number; // 0-1
+  pnl: number;
+}
+
+/** Monte Carlo risk-of-ruin simulation result. */
+export interface MonteCarloResult {
+  simulations: number;
+  tradesPerSim: number;
+  riskPerTradePct: number;
+  winRate: number;
+  avgWinPct: number;
+  avgLossPct: number;
+  riskOfRuinPct: number;
+  medianReturnPct: number;
+  meanReturnPct: number;
+  p5ReturnPct: number;
+  p95ReturnPct: number;
+  probProfitPct: number;
+}
+
+/** Discipline score breakdown. */
+export interface DisciplineReport {
+  score: number; // 0-100
+  tradesChecked: number;
+  breakdown: { label: string; pass: number; total: number }[];
+}
+
+/** Walk-forward fold result. */
+export interface WalkForwardFold {
+  fold: number;
+  trainTrades: number;
+  testTrades: number;
+  bestStrategy: string;
+  trainProfit: number;
+  testProfit: number;
+}
+
+export interface WalkForwardResult {
+  folds: WalkForwardFold[];
+  oosTotalTrades: number;
+  oosWinRate: number; // 0-1
+  oosProfit: number;
+  oosProfitFactor: number;
+  perStrategy: { strategy: string; picked: number; testProfit: number }[];
+  symbol: string;
+  candlesUsed: number;
+}
+
+/** Candle coverage info for the DB store. */
+export interface CandleCoverage {
+  symbol: string;
+  timeframe: string;
+  count: number;
+  earliest: string | null;
+  latest: string | null;
+}
 
 export interface KillSwitchState {
   active: boolean;
@@ -354,4 +461,6 @@ export interface BacktestResult {
   sharpeRatio?: number;
   equityCurve: { time: string; equity: number }[];
   trades: BacktestTrade[];
+  /** Where the candle data came from: accumulated DB history or live bridge. */
+  source?: "db" | "bridge";
 }

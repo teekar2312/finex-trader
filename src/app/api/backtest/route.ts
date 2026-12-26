@@ -58,8 +58,8 @@ export async function POST(req: Request) {
     } catch {
       // ignore
     }
-    await log("info", "system", `Backtest ${strategy} ${symbol}: ${result.totalTrades} trades, win ${(result.winRate * 100).toFixed(1)}%`, { strategy, symbol });
-    return NextResponse.json({ ok: true, ...result });
+    await log("info", "system", `Backtest ${strategy} ${symbol}: ${result.totalTrades} trades, win ${(result.winRate * 100).toFixed(1)}%`, { strategy, symbol, source: result.source });
+    return NextResponse.json({ ok: true, ...result, source: result.source ?? "bridge" });
   } catch (e) {
     return NextResponse.json({ error: String(e) }, { status: 500 });
   }

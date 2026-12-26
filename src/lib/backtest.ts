@@ -1,4 +1,4 @@
-import { getCandles } from "@/lib/mt5-client";
+import { getBacktestCandles, upsertCandles } from "@/lib/candle-store";
 import { breakout15, fadeSpike, trendFollow, newsOnly, type StrategyCtx, type StrategyOutput } from "@/lib/strategies";
 import type { BacktestResult, BacktestTrade, Candle, PairConfig, RiskConfig, SimTrade, StrategyId } from "@/types";
 
@@ -11,6 +11,8 @@ export interface BacktestParams {
   pairs: PairConfig[];
   riskConfig: RiskConfig;
   bridgeUrl: string;
+  /** Where the candles came from (reported to the caller). */
+  source?: "db" | "bridge";
 }
 
 const STRAT_FNS: Record<StrategyId, (ctx: StrategyCtx) => StrategyOutput> = {
@@ -58,8 +60,17 @@ export async function runBacktest(params: BacktestParams): Promise<BacktestResul
   };
   if (!pair) return empty;
 
-  const r = await getCandles(params.bridgeUrl, params.symbol, "M15", 5000);
-  const candles: Candle[] = r.ok && r.data && r.data.length > 0 ? r.data : [];
+  const r = await getBacktestCandles(params.bridgeUrl, params.symbol, "M15", {
+    from: params.startDate,
+    to: params.endDate,
+    count: 5000,
+  });
+  params.source = r.source;
+  const candles: Candle[] = r.candles;
+  // Persist bridge candles so the DB history keeps growing on every backtest.
+  if (r.source === "bridge" && candles.length > 0) {
+    upsertCandles(params.symbol, "M15", candles).catch(() => {});
+  }
   const pipSize = pipSizeFor(pair);
   const digits = pair.digits;
   const stratFn = STRAT_FNS[params.strategy];
@@ -277,5 +288,6 @@ export async function runBacktest(params: BacktestParams): Promise<BacktestResul
     sharpeRatio: round(sharpe, 2),
     equityCurve,
     trades,
+    source: params.source ?? "bridge",
   };
 }
