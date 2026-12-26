@@ -15,7 +15,9 @@ import type { NewsEvent } from "@/types";
 
 /** Extract constituent currency codes from a symbol (XAUUSD -> [XAU, USD]). */
 export function symbolCurrencies(symbol: string): string[] {
-  const s = symbol.toUpperCase().replace(/[^A-Z]/g, "");
+  let s = symbol.toUpperCase().replace(/[^A-Z]/g, "");
+  // Broker suffixes (EURUSD.m, XAUUSDmicro): keep the leading 6 letters.
+  if (s.length > 6) s = s.slice(0, 6);
   if (s.length !== 6) return [];
   return [s.slice(0, 3), s.slice(3, 6)];
 }

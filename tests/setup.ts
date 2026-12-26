@@ -83,6 +83,46 @@ function makeCollection<T extends Row>(defaults?: Record<string, () => unknown>)
       rows.push(data);
       return data;
     },
+    async createMany(opts: { data: Partial<T>[] }) {
+      let count = 0;
+      for (const d of opts.data) {
+        const data = applyDefaults(d);
+        if ((data as Row).id === undefined) (data as Row).id = nextId++;
+        rows.push(data);
+        count++;
+      }
+      return { count };
+    },
+    async aggregate(opts: {
+      where?: Record<string, unknown>;
+      _count?: Record<string, boolean>;
+      _min?: Record<string, boolean>;
+      _max?: Record<string, boolean>;
+    }) {
+      let out = [...rows];
+      if (opts?.where) out = out.filter((r) => matches(r, opts.where!));
+      const result: Record<string, unknown> = {};
+      if (opts._count) {
+        result._count = opts._count._all ? out.length : { _all: out.length };
+      }
+      if (opts._min) {
+        const mins: Record<string, unknown> = {};
+        for (const k of Object.keys(opts._min)) {
+          const vals = out.map((r) => r[k]).filter((v) => v != null);
+          mins[k] = vals.length ? vals.reduce((a, b) => (a < b ? a : b)) : null;
+        }
+        result._min = mins;
+      }
+      if (opts._max) {
+        const maxs: Record<string, unknown> = {};
+        for (const k of Object.keys(opts._max)) {
+          const vals = out.map((r) => r[k]).filter((v) => v != null);
+          maxs[k] = vals.length ? vals.reduce((a, b) => (a > b ? a : b)) : null;
+        }
+        result._max = maxs;
+      }
+      return result;
+    },
     async update(opts: { where: Record<string, unknown>; data: Partial<T> }) {
       const idx = rows.findIndex((r) => matches(r, opts.where));
       if (idx === -1) throw new Error("Record not found");
@@ -183,6 +223,7 @@ export const dbMock = {
   notification: makeCollection({ createdAt: () => new Date() }),
   pinStore: makeCollection({ updatedAt: () => new Date() }),
   rateLimit: makeCollection({ timestamp: () => new Date() }),
+  candleBar: makeCollection(),
 };
 
 export function resetDbMock() {

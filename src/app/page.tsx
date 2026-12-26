@@ -3,7 +3,7 @@
 import { useEffect } from "react";
 import { Sidebar, MobileNav } from "@/components/layout/Sidebar";
 import { Topbar } from "@/components/layout/Topbar";
-import { useAppStore } from "@/lib/store";
+import { useAppStore, type ViewId } from "@/lib/store";
 import { useWebSocket } from "@/hooks/useWebSocket";
 import { DashboardView } from "@/components/views/DashboardView";
 import { ChartView } from "@/components/views/ChartView";
@@ -20,12 +20,26 @@ import { HotkeysHelp } from "@/components/trading/HotkeysHelp";
 export default function Home() {
   const view = useAppStore((s) => s.view);
   const displayMode = useAppStore((s) => s.displayMode);
+  const setView = useAppStore((s) => s.setView);
   const ws = useWebSocket();
 
   // ensure display mode attribute is applied on first paint
   useEffect(() => {
     document.documentElement.setAttribute("data-display", displayMode);
   }, [displayMode]);
+
+  // Deep links / PWA shortcuts: /?view=positions jumps straight to a view.
+  useEffect(() => {
+    const param = new URLSearchParams(window.location.search).get("view");
+    const valid: ViewId[] = [
+      "dashboard", "chart", "positions", "signals", "news", "settings",
+      "logs", "performance", "backtest", "alerts",
+    ];
+    if (param && valid.includes(param as ViewId)) {
+      setView(param as ViewId);
+      window.history.replaceState({}, "", "/");
+    }
+  }, [setView]);
 
   return (
     <div className="min-h-screen flex flex-col bg-background text-foreground">

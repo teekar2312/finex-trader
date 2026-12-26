@@ -15,11 +15,17 @@ A production-ready full-stack **forex trading platform** for the FINEX Indonesia
 - **3 display modes**: `compact` (default), `dense` (max data), `minimal` (spacious, focus). Switch in the topbar; density changes via CSS variables.
 - **3 trading modes**: Manual, Semi-Auto (AI suggests, you confirm), Full-Auto (AI executes with all guards).
 - **AI signals**: Groq (cloud) + Ollama (local) + Ensemble. Provider + model selectable per request; models manually editable.
-- **Tiingo** economic news & calendar integration with the "Tiga Angka Emas" (Previous / Forecast / Actual) logic and 3-phase timing.
+- **Economic calendar**: ForexFactory weekly JSON feed (free, no token) with Previous / Forecast / Actual ("Tiga Angka Emas"), deviation detection and 3-phase timing; Tiingo news as fallback commentary. High-impact USD releases drive the per-pair news blackout.
 - **4 strategies**: 15-min Breakout (B), Fade the Spike (A), Trend Follow (EMA 9/21 + ATR), News-only. Multi-select active.
 - **Risk management (scalper preset)**: 0.5% per trade, 2% daily stop, 5% weekly stop, 5x max leverage, 30% max margin, 4% max aggregate open risk, drawdown ladder (-5% → ×0.5, -10% → ×0.25). Position sizing `Lots = (Equity × Risk%) / (stop_pips × pip_value)`. Broker-side stops mandatory.
+- **Entry guards (server-side)**: spread guard (max spread as % of target pips), per-pair news blackout (30 min before / 2 min after high-impact events), max holding time auto-close, weekend gap protection (auto-flatten Friday ~21:30 UTC), correlation guard, optional ATR-based dynamic SL/TP.
+- **Candle persistence**: M15 history accumulated in SQLite (`CandleBar`) via manual sync or background cron; backtest and walk-forward run on your broker's real prices.
+- **Analytics**: attribution matrix (strategy × session × pair), Monte Carlo risk-of-ruin simulation, discipline score (session/SL/hold-time/news-phase compliance), AI auto-journal after every close, CSV export per period.
+- **Walk-forward optimization**: sequential train/test folds pick the best strategy in-sample and grade it out-of-sample (R-multiples) to expose overfitting.
+- **Security**: order PIN (scrypt), TOTP 2FA for session unlock (Google Authenticator compatible, QR setup, AES-256-GCM encrypted secret), session idle lock, rate limiting, immutable SHA-256 hash-chained audit log.
+- **PWA / mobile companion**: installable on phones (manifest + service worker); read-only monitoring cached when offline, kill switch always live — trading mutations are never cached or replayed.
 - **Pairs (editable)**: XAU/USD, EUR/USD, GBP/USD, USD/JPY with per-pair target/SL pips.
-- **Live dashboard**: equity, daily P&L, open risk, leverage; candlestick chart; order form with auto lot calc; AI signal card; positions table; news calendar; risk panel; MT5 status.
+- **Live dashboard**: equity, daily P&L, open risk, leverage; candlestick chart with trade markers; order form with auto lot calc; AI signal card; positions table; news calendar; risk panel; MT5 status.
 - **Realtime** via Server-Sent Events (ticks, position updates).
 - **Audit logs** of every trade, signal, session and risk event in the DB.
 

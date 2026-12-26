@@ -8,8 +8,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Badge } from "@/components/ui/badge";
-import { Loader2, Save, KeyRound, ShieldCheck, Trash2, Lock } from "lucide-react";
+import { Loader2, Save, KeyRound, ShieldCheck, Trash2, Lock, Smartphone } from "lucide-react";
 import { useSettings } from "@/hooks/useSettings";
+import { InputOTP, InputOTPGroup, InputOTPSeparator, InputOTPSlot } from "@/components/ui/input-otp";
 
 export function SecurityForm() {
   const { settings, save } = useSettings();
@@ -32,6 +33,120 @@ export function SecurityForm() {
     setConfirmOrders(settings.confirmOrders !== false); // default true
     setSynced(true);
   }
+
+  // ---- 2FA (TOTP) state ----
+  const [twofaEnabled, setTwofaEnabled] = useState(false);
+  const [twofaSetup, setTwofaSetup] = useState<{ secret: string; otpauth: string; qrSvg: string } | null>(null);
+  const [twofaToken, setTwofaToken] = useState("");
+  const [twofaBusy, setTwofaBusy] = useState(false);
+
+  const refresh2fa = async () => {
+    try {
+      const r = await fetch("/api/2fa");
+      if (!r.ok) return;
+      const data = (await r.json()) as { enabled?: boolean };
+      setTwofaEnabled(!!data.enabled);
+      if (data.enabled) setTwofaSetup(null);
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    refresh2fa();
+  }, []);
+
+  const start2fa = async () => {
+    setTwofaBusy(true);
+    const t = toast.loading("Generating 2FA secret...");
+    try {
+      const r = await fetch("/api/2fa", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "setup" }),
+      });
+      const data = await r.json();
+      if (data.ok) {
+        setTwofaSetup({ secret: data.secret, otpauth: data.otpauth, qrSvg: data.qrSvg });
+        setTwofaToken("");
+        toast.success("Scan QR dengan aplikasi authenticator Anda", { id: t });
+      } else {
+        toast.error(data.error || "Failed", { id: t });
+      }
+    } catch {
+      toast.error("Request failed", { id: t });
+    } finally {
+      setTwofaBusy(false);
+    }
+  };
+
+  const confirm2fa = async () => {
+    if (twofaToken.length !== 6) {
+      toast.error("Masukkan 6 digit kode dari authenticator");
+      return;
+    }
+    setTwofaBusy(true);
+    const t = toast.loading("Verifying token...");
+    try {
+      const r = await fetch("/api/2fa", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "confirm", token: twofaToken }),
+      });
+      const data = await r.json();
+      if (data.ok) {
+        toast.success("2FA aktif — unlock sesi sekarang memerlukan kode TOTP", { id: t });
+        setTwofaSetup(null);
+        setTwofaToken("");
+        await refresh2fa();
+      } else {
+        toast.error(data.error || "Token salah", { id: t });
+      }
+    } catch {
+      toast.error("Request failed", { id: t });
+    } finally {
+      setTwofaBusy(false);
+    }
+  };
+
+  const disable2fa = async () => {
+    if (twofaToken.length !== 6) {
+      toast.error("Masukkan kode authenticator untuk menonaktifkan 2FA");
+      return;
+    }
+    if (!confirm("Disable 2FA? Session unlock will only require the PIN.")) return;
+    setTwofaBusy(true);
+    const t = toast.loading("Disabling 2FA...");
+    try {
+      const r = await fetch("/api/2fa", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "disable", token: twofaToken }),
+      });
+      const data = await r.json();
+      if (data.ok) {
+        toast.success("2FA dinonaktifkan", { id: t });
+        setTwofaToken("");
+        await refresh2fa();
+      } else {
+        toast.error(data.error || "Kode tidak valid", { id: t });
+      }
+    } catch {
+      toast.error("Request failed", { id: t });
+    } finally {
+      setTwofaBusy(false);
+    }
+  };
+
+  const cancel2fa = async () => {
+    await fetch("/api/2fa", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "cancel" }),
+    }).catch(() => {});
+    setTwofaSetup(null);
+    setTwofaToken("");
+  };
 
   // Check PIN status
   useEffect(() => {
@@ -181,6 +296,115 @@ export function SecurityForm() {
           <p className="dm-text-sm text-muted-foreground leading-snug">
             When a PIN is set, every order requires a 4-digit PIN entry in the confirmation dialog. Stored as a bcrypt hash.
           </p>
+        </div>
+
+        {/* 2FA (TOTP) section */}
+        <div className="space-y-2 pt-2 border-t border-border">
+          <div className="flex items-center justify-between">
+            <Label className="dm-text-base flex items-center gap-1.5">
+              <Smartphone className="h-4 w-4 text-primary" /> Two-Factor Authentication (TOTP)
+            </Label>
+            {twofaEnabled ? (
+              <Badge variant="outline" className="border-success/40 text-success bg-success/10">Aktif</Badge>
+            ) : (
+              <Badge variant="outline" className="text-muted-foreground">Nonaktif</Badge>
+            )}
+          </div>
+
+          {twofaEnabled ? (
+            <div className="space-y-2">
+              <p className="dm-text-sm text-muted-foreground leading-snug">
+                Unlock sesi (setelah idle timeout) memerlukan PIN + kode 6-digit dari aplikasi authenticator Anda (Google Authenticator, Authy, dll). Order tetap dilindungi PIN.
+              </p>
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                <InputOTP
+                  maxLength={6}
+                  value={twofaToken}
+                  onChange={(v) => setTwofaToken(v)}
+                  aria-label="2FA token"
+                >
+                  <InputOTPGroup>
+                    <InputOTPSlot index={0} />
+                    <InputOTPSlot index={1} />
+                    <InputOTPSlot index={2} />
+                  </InputOTPGroup>
+                  <InputOTPSeparator />
+                  <InputOTPGroup>
+                    <InputOTPSlot index={3} />
+                    <InputOTPSlot index={4} />
+                    <InputOTPSlot index={5} />
+                  </InputOTPGroup>
+                </InputOTP>
+                <Button variant="outline" size="sm" onClick={disable2fa} disabled={twofaBusy} className="text-destructive">
+                  {twofaBusy ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Trash2 className="h-4 w-4 mr-2" />}
+                  Nonaktifkan 2FA
+                </Button>
+              </div>
+            </div>
+          ) : twofaSetup ? (
+            <div className="space-y-3 rounded-md border border-border p-3">
+              <p className="dm-text-sm text-muted-foreground leading-snug">
+                1. Scan QR di bawah dengan aplikasi authenticator Anda (Google Authenticator / Authy / Microsoft Authenticator).
+                2. Masukkan kode 6-digit yang muncul untuk mengaktifkan.
+              </p>
+              <div className="flex justify-center bg-white rounded-md p-2 w-fit mx-auto" dangerouslySetInnerHTML={{ __html: twofaSetup.qrSvg }} />
+              <div className="space-y-1">
+                <p className="dm-text-xs text-muted-foreground">Tidak bisa scan? Masukkan kunci manual (base32):</p>
+                <div className="flex items-center gap-2">
+                  <code className="font-mono dm-text-sm break-all bg-muted/50 rounded px-2 py-1 flex-1">{twofaSetup.secret}</code>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      navigator.clipboard.writeText(twofaSetup.secret).then(
+                        () => toast.success("Kunci disalin"),
+                        () => toast.error("Gagal menyalin")
+                      );
+                    }}
+                  >
+                    Copy
+                  </Button>
+                </div>
+              </div>
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                <InputOTP
+                  maxLength={6}
+                  value={twofaToken}
+                  onChange={(v) => setTwofaToken(v)}
+                  aria-label="Confirm 2FA token"
+                >
+                  <InputOTPGroup>
+                    <InputOTPSlot index={0} />
+                    <InputOTPSlot index={1} />
+                    <InputOTPSlot index={2} />
+                  </InputOTPGroup>
+                  <InputOTPSeparator />
+                  <InputOTPGroup>
+                    <InputOTPSlot index={3} />
+                    <InputOTPSlot index={4} />
+                    <InputOTPSlot index={5} />
+                  </InputOTPGroup>
+                </InputOTP>
+                <Button size="sm" onClick={confirm2fa} disabled={twofaBusy}>
+                  {twofaBusy ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <ShieldCheck className="h-4 w-4 mr-2" />}
+                  Aktifkan 2FA
+                </Button>
+                <Button variant="ghost" size="sm" onClick={cancel2fa} disabled={twofaBusy}>
+                  Batal
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <p className="dm-text-sm text-muted-foreground leading-snug">
+                Tambahkan lapisan kedua untuk unlock sesi: kode 6-digit berbasis waktu (TOTP) dari aplikasi authenticator di ponsel Anda. Secret disimpan terenkripsi (AES-256-GCM).
+              </p>
+              <Button variant="outline" size="sm" onClick={start2fa} disabled={twofaBusy} className="gap-2">
+                {twofaBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Smartphone className="h-4 w-4" />}
+                Aktifkan 2FA (TOTP)
+              </Button>
+            </div>
+          )}
         </div>
 
         <div className="space-y-2">

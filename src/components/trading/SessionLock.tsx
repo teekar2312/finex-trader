@@ -2,12 +2,12 @@
 
 import { useEffect, useState, useCallback } from "react";
 import { toast } from "sonner";
-import { LockKeyhole, ShieldAlert, AlertTriangle, Loader2 } from "lucide-react";
+import { LockKeyhole, ShieldAlert, AlertTriangle, Loader2, Smartphone } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import {
   InputOTP,
   InputOTPGroup,
+  InputOTPSeparator,
   InputOTPSlot,
 } from "@/components/ui/input-otp";
 import { extendSession, setLastActivityAt } from "@/lib/session-timeout";
@@ -15,11 +15,15 @@ import { extendSession, setLastActivityAt } from "@/lib/session-timeout";
 /**
  * Full-screen overlay shown when the session is locked due to inactivity.
  *
+ * Unlock factors (cumulative, depending on configuration):
+ *  1. Order PIN (4 digits) — when a PIN is set.
+ *  2. TOTP 2FA (6 digits)  — when two-factor auth is enabled.
+ *
  * Props:
- *  - onUnlock:    called after PIN verification succeeds (or force-unlock)
+ *  - onUnlock:    called after ALL required factors verify
  *  - forceManual: called when the user clicks "Force unlock" — Providers
  *                  uses this to switch tradingMode to "manual"
- *  - hasPin:      if false, only the "Force unlock" button is shown (no PIN entry)
+ *  - hasPin:      if false, PIN entry is skipped
  */
 export interface SessionLockProps {
   open: boolean;
@@ -39,47 +43,79 @@ export function SessionLock({
   timeoutMin,
 }: SessionLockProps) {
   const [pin, setPin] = useState("");
+  const [totp, setTotp] = useState("");
   const [verifying, setVerifying] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [twofaEnabled, setTwofaEnabled] = useState(false);
 
-  // Reset PIN entry each time the overlay opens
+  // Fetch 2FA status each time the overlay opens (cheap GET, keeps config fresh).
   useEffect(() => {
-    if (open) {
-      setPin("");
-      setError(null);
-      setVerifying(false);
-    }
+    if (!open) return;
+    setPin("");
+    setTotp("");
+    setError(null);
+    setVerifying(false);
+    (async () => {
+      try {
+        const r = await fetch("/api/2fa");
+        if (!r.ok) return;
+        const data = (await r.json()) as { enabled?: boolean };
+        setTwofaEnabled(!!data.enabled);
+      } catch {
+        // ignore — offline: keep last known state
+      }
+    })();
   }, [open]);
 
   const verify = useCallback(async () => {
-    if (!pin) {
+    if (hasPin && pin.length < 4) {
       setError("Enter your PIN");
+      return;
+    }
+    if (twofaEnabled && totp.length < 6) {
+      setError("Enter the 6-digit code from your authenticator");
       return;
     }
     setVerifying(true);
     setError(null);
     try {
-      const r = await fetch("/api/pin", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pin }),
-      });
-      const data = (await r.json()) as { ok?: boolean; error?: string };
-      if (data.ok) {
-        // Refresh activity tracker + close overlay
-        setLastActivityAt(Date.now());
-        extendSession();
-        onUnlock();
-        toast.success("Session unlocked. Welcome back.");
-      } else {
-        setError(data.error || "Incorrect PIN");
+      // Factor 1: PIN (skips silently when none is set).
+      if (hasPin) {
+        const r = await fetch("/api/pin", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pin }),
+        });
+        const data = (await r.json()) as { ok?: boolean; error?: string };
+        if (!data.ok) {
+          setError(data.error || "Incorrect PIN");
+          return;
+        }
       }
+      // Factor 2: TOTP.
+      if (twofaEnabled) {
+        const r = await fetch("/api/2fa", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "verify", token: totp }),
+        });
+        const data = (await r.json()) as { ok?: boolean; error?: string };
+        if (!data.ok) {
+          setError(data.error || "Kode 2FA tidak valid");
+          return;
+        }
+      }
+      // Refresh activity tracker + close overlay
+      setLastActivityAt(Date.now());
+      extendSession();
+      onUnlock();
+      toast.success("Session unlocked. Welcome back.");
     } catch {
-      setError("PIN verification failed — try Force unlock");
+      setError("Verification failed — try Force unlock");
     } finally {
       setVerifying(false);
     }
-  }, [pin, onUnlock]);
+  }, [pin, totp, hasPin, twofaEnabled, onUnlock]);
 
   const forceUnlock = useCallback(() => {
     // Clear the timeout state + switch trading mode to manual (safety)
@@ -99,6 +135,8 @@ export function SessionLock({
     lockedSeconds < 60
       ? `${lockedSeconds}s`
       : `${Math.floor(lockedSeconds / 60)}m ${lockedSeconds % 60}s`;
+
+  const needAnyFactor = hasPin || twofaEnabled;
 
   return (
     <div
@@ -123,7 +161,9 @@ export function SessionLock({
             Session locked due to inactivity
             {timeoutMin ? ` (${timeoutMin} min idle)` : ""}.
             <br />
-            Enter PIN to resume.
+            {needAnyFactor
+              ? `Enter ${[hasPin && "PIN", twofaEnabled && "2FA code"].filter(Boolean).join(" + ")} to resume.`
+              : "Use Force unlock to resume."}
           </p>
           {lockedAt ? (
             <p className="dm-text-sm text-muted-foreground/80">
@@ -132,27 +172,67 @@ export function SessionLock({
           ) : null}
         </div>
 
-        {hasPin ? (
-          <div className="space-y-3">
-            <div className="flex justify-center">
-              <InputOTP
-                maxLength={4}
-                value={pin}
-                onChange={(v) => {
-                  setPin(v);
-                  setError(null);
-                }}
-                onComplete={() => verify()}
-                aria-label="Enter PIN"
-              >
-                <InputOTPGroup>
-                  <InputOTPSlot index={0} />
-                  <InputOTPSlot index={1} />
-                  <InputOTPSlot index={2} />
-                  <InputOTPSlot index={3} />
-                </InputOTPGroup>
-              </InputOTP>
-            </div>
+        {needAnyFactor ? (
+          <div className="space-y-4">
+            {hasPin && (
+              <div className="space-y-2">
+                <p className="dm-text-sm text-muted-foreground text-center flex items-center justify-center gap-1.5">
+                  <LockKeyhole className="h-3.5 w-3.5" /> PIN
+                </p>
+                <div className="flex justify-center">
+                  <InputOTP
+                    maxLength={4}
+                    value={pin}
+                    onChange={(v) => {
+                      setPin(v);
+                      setError(null);
+                    }}
+                    aria-label="Enter PIN"
+                  >
+                    <InputOTPGroup>
+                      <InputOTPSlot index={0} />
+                      <InputOTPSlot index={1} />
+                      <InputOTPSlot index={2} />
+                      <InputOTPSlot index={3} />
+                    </InputOTPGroup>
+                  </InputOTP>
+                </div>
+              </div>
+            )}
+
+            {twofaEnabled && (
+              <div className="space-y-2">
+                <p className="dm-text-sm text-muted-foreground text-center flex items-center justify-center gap-1.5">
+                  <Smartphone className="h-3.5 w-3.5" /> Authenticator code (2FA)
+                </p>
+                <div className="flex justify-center">
+                  <InputOTP
+                    maxLength={6}
+                    value={totp}
+                    onChange={(v) => {
+                      setTotp(v);
+                      setError(null);
+                    }}
+                    onComplete={() => {
+                      if (!hasPin || pin.length === 4) verify();
+                    }}
+                    aria-label="Enter 2FA code"
+                  >
+                    <InputOTPGroup>
+                      <InputOTPSlot index={0} />
+                      <InputOTPSlot index={1} />
+                      <InputOTPSlot index={2} />
+                    </InputOTPGroup>
+                    <InputOTPSeparator />
+                    <InputOTPGroup>
+                      <InputOTPSlot index={3} />
+                      <InputOTPSlot index={4} />
+                      <InputOTPSlot index={5} />
+                    </InputOTPGroup>
+                  </InputOTP>
+                </div>
+              </div>
+            )}
 
             {error && (
               <p
@@ -167,7 +247,7 @@ export function SessionLock({
             <Button
               className="w-full"
               onClick={verify}
-              disabled={verifying || pin.length < 4}
+              disabled={verifying || (hasPin && pin.length < 4) || (twofaEnabled && totp.length < 6)}
             >
               {verifying ? (
                 <Loader2 className="h-4 w-4 mr-2 animate-spin" />
@@ -179,8 +259,8 @@ export function SessionLock({
           </div>
         ) : (
           <div className="rounded-md border border-border bg-muted/40 p-3 text-center dm-text-sm text-muted-foreground">
-            No PIN is configured. Use Force unlock to resume (trading mode will
-            switch to MANUAL).
+            No PIN or 2FA is configured. Use Force unlock to resume (trading mode
+            will switch to MANUAL).
           </div>
         )}
 

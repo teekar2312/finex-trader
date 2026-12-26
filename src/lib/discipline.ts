@@ -58,7 +58,7 @@ export function disciplineScore(
     // 1. Session adherence (weekend entries are always violations).
     const st = getSessionState(new Date(t.openTime));
     passSession.total++;
-    if (st.activeSessions.length > 0 || st.overlaps.length > 0) passSession.pass++;
+    if (!st.isWeekend && (st.activeSessions.length > 0 || st.overlaps.length > 0)) passSession.pass++;
 
     // 2. SL present.
     passSl.total++;

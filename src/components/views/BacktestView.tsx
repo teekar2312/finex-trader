@@ -11,7 +11,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Play, Loader2, FlaskConical, TrendingUp } from "lucide-react";
+import { Play, Loader2, FlaskConical, TrendingUp, RefreshCw, Repeat } from "lucide-react";
 import { toast } from "sonner";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -26,7 +26,15 @@ import {
 } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
-import type { BacktestResult, Settings } from "@/types";
+import type { BacktestResult, Settings, WalkForwardResult } from "@/types";
+
+interface CandleCoverageRow {
+  symbol: string;
+  timeframe: string;
+  count: number;
+  earliest: string | null;
+  latest: string | null;
+}
 
 export function BacktestView() {
   const settingsQ = useQuery<Settings>({
@@ -43,6 +51,69 @@ export function BacktestView() {
   const [capital, setCapital] = useState("1000");
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<BacktestResult | null>(null);
+
+  // Walk-forward state.
+  const [wfSymbol, setWfSymbol] = useState("XAUUSD");
+  const [wfFolds, setWfFolds] = useState(4);
+  const [wfRunning, setWfRunning] = useState(false);
+  const [wfResult, setWfResult] = useState<(WalkForwardResult & { source?: string }) | null>(null);
+  const [syncing, setSyncing] = useState(false);
+
+  // Candle store coverage for the configured pairs.
+  const coverageQ = useQuery<{ coverage: CandleCoverageRow[] }>({
+    queryKey: ["candle-coverage"],
+    queryFn: async () => (await fetch("/api/mt5/sync-candles?tf=M15")).json(),
+    refetchInterval: 60_000,
+  });
+
+  const syncCandles = async () => {
+    setSyncing(true);
+    const t = toast.loading("Syncing M15 candles from MT5 bridge...");
+    try {
+      const res = await fetch("/api/mt5/sync-candles", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ symbols: pairs.map((p) => p.symbol), timeframe: "M15", count: 3000 }),
+      });
+      const data = (await res.json()) as { results?: { symbol: string; saved: number; error?: string }[]; error?: string };
+      if (data.error) {
+        toast.error(data.error, { id: t, duration: 6000 });
+      } else {
+        const saved = (data.results ?? []).reduce((s, r) => s + r.saved, 0);
+        const detail = (data.results ?? []).map((r) => `${r.symbol}: ${r.saved}`).join(", ");
+        toast.success(`Synced ${saved} M15 candles (${detail})`, { id: t, duration: 6000 });
+        coverageQ.refetch();
+      }
+    } catch {
+      toast.error("Sync request failed", { id: t });
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const runWf = async () => {
+    setWfRunning(true);
+    setWfResult(null);
+    const t = toast.loading(`Running walk-forward (${wfFolds} folds) on ${wfSymbol}...`);
+    try {
+      const res = await fetch("/api/backtest/walkforward", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ symbol: wfSymbol, folds: wfFolds }),
+      });
+      const data = (await res.json()) as WalkForwardResult & { error?: string };
+      if (data.error) {
+        toast.error(data.error, { id: t, duration: 8000 });
+      } else {
+        toast.success(`Walk-forward done: OOS win ${(data.oosWinRate * 100).toFixed(1)}%, PF ${data.oosProfitFactor}`, { id: t });
+        setWfResult(data);
+      }
+    } catch {
+      toast.error("Walk-forward request failed", { id: t });
+    } finally {
+      setWfRunning(false);
+    }
+  };
 
   const run = async () => {
     if (!start || !end) {
@@ -129,6 +200,136 @@ export function BacktestView() {
           </Button>
         </CardContent>
       </Card>
+
+      {/* ---- Candle data + Walk-forward optimization ---- */}
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+        {/* Candle store */}
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="dm-text-lg flex items-center gap-2">
+              <RefreshCw className="h-4 w-4 text-primary" /> Candle Store (M15)
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <p className="dm-text-sm text-muted-foreground leading-snug">
+              Persisted M15 history in SQLite for backtest, walk-forward, and ATR stops. Sync from the bridge before running analyses.
+            </p>
+            <Button variant="outline" size="sm" onClick={syncCandles} disabled={syncing || pairs.length === 0} className="gap-2">
+              {syncing ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
+              {syncing ? "Syncing..." : "Sync Candles"}
+            </Button>
+            <div className="space-y-1.5">
+              {(coverageQ.data?.coverage ?? []).map((c) => (
+                <div key={c.symbol} className="flex items-center justify-between dm-text-sm border-b border-border/60 pb-1">
+                  <span className="font-mono">{c.symbol}</span>
+                  <span className={cn("font-mono", c.count >= 200 ? "text-success" : "text-warning")}>
+                    {c.count} bars{c.latest ? ` · s/d ${new Date(c.latest).toLocaleDateString("id-ID", { day: "2-digit", month: "short" })}` : ""}
+                  </span>
+                </div>
+              ))}
+              {(coverageQ.data?.coverage ?? []).length === 0 && (
+                <p className="dm-text-sm text-muted-foreground">No candles stored yet — run a sync.</p>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* Walk-forward */}
+        <Card className="xl:col-span-2">
+          <CardHeader className="pb-2">
+            <CardTitle className="dm-text-lg flex items-center gap-2">
+              <Repeat className="h-4 w-4 text-primary" /> Walk-Forward Optimization
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <p className="dm-text-sm text-muted-foreground leading-snug">
+              Split history into folds, pick the best strategy on each TRAIN window, evaluate it out-of-sample on the next TEST window. Needs ≥200 M15 candles.
+            </p>
+            <div className="flex flex-wrap items-end gap-3">
+              <div className="space-y-1 w-36">
+                <Label className="dm-text-sm">Symbol</Label>
+                <Select value={wfSymbol} onValueChange={setWfSymbol}>
+                  <SelectTrigger className="h-9 dm-text-sm"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {pairs.map((p) => (
+                      <SelectItem key={p.symbol} value={p.symbol}>{p.display}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1 w-28">
+                <Label className="dm-text-sm">Folds</Label>
+                <Select value={String(wfFolds)} onValueChange={(v) => setWfFolds(Number(v))}>
+                  <SelectTrigger className="h-9 dm-text-sm"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {[2, 3, 4, 6, 8].map((n) => (
+                      <SelectItem key={n} value={String(n)}>{n}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <Button size="sm" onClick={runWf} disabled={wfRunning} className="gap-2">
+                {wfRunning ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
+                {wfRunning ? "Running..." : "Run Walk-Forward"}
+              </Button>
+            </div>
+
+            {wfResult && (
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                  <Stat label="OOS Trades" value={String(wfResult.oosTotalTrades)} />
+                  <Stat label="OOS Win Rate" value={`${(wfResult.oosWinRate * 100).toFixed(1)}%`} tone={wfResult.oosWinRate >= 0.5 ? "ok" : "bad"} />
+                  <Stat label="OOS Profit (R)" value={`${wfResult.oosProfit >= 0 ? "+" : ""}${wfResult.oosProfit.toFixed(2)}`} tone={wfResult.oosProfit >= 0 ? "ok" : "bad"} />
+                  <Stat label="OOS Profit Factor" value={wfResult.oosProfitFactor.toFixed(2)} tone={wfResult.oosProfitFactor >= 1.3 ? "ok" : "warn"} />
+                  <Stat label="Candles Used" value={String(wfResult.candlesUsed)} />
+                </div>
+
+                <div className="overflow-x-auto scroll-finx">
+                  <table className="w-full dm-text-sm">
+                    <thead>
+                      <tr className="text-left text-muted-foreground border-b border-border">
+                        <th className="py-2 pr-3">Fold</th>
+                        <th className="py-2 pr-3">Best Strategy (train)</th>
+                        <th className="py-2 pr-3 text-right">Train R</th>
+                        <th className="py-2 pr-3 text-right">Test R (OOS)</th>
+                        <th className="py-2 pr-3 text-right">Test Trades</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {wfResult.folds.map((f) => (
+                        <tr key={f.fold} className="border-b border-border/60">
+                          <td className="py-1.5 pr-3 font-mono">{f.fold}</td>
+                          <td className="py-1.5 pr-3">
+                            <Badge variant="outline" className="text-primary border-primary/40">{f.bestStrategy}</Badge>
+                          </td>
+                          <td className={cn("py-1.5 pr-3 text-right font-mono", f.trainProfit >= 0 ? "text-success" : "text-destructive")}>
+                            {f.trainProfit >= 0 ? "+" : ""}{f.trainProfit.toFixed(2)}
+                          </td>
+                          <td className={cn("py-1.5 pr-3 text-right font-mono font-medium", f.testProfit >= 0 ? "text-success" : "text-destructive")}>
+                            {f.testProfit >= 0 ? "+" : ""}{f.testProfit.toFixed(2)}
+                          </td>
+                          <td className="py-1.5 pr-3 text-right font-mono text-muted-foreground">{f.testTrades}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {wfResult.perStrategy.map((ps) => (
+                    <Badge key={ps.strategy} variant="outline" className={cn("gap-1.5", ps.testProfit >= 0 ? "border-success/40 text-success" : "border-destructive/40 text-destructive")}>
+                      {ps.strategy}: picked {ps.picked}× · OOS {ps.testProfit >= 0 ? "+" : ""}{ps.testProfit.toFixed(2)}R
+                    </Badge>
+                  ))}
+                </div>
+                <p className="dm-text-xs text-muted-foreground">
+                  Source: {wfResult.source === "db" ? "SQLite candle store" : "live bridge fetch"}. Positive OOS R with profit factor &gt; 1.3 across folds suggests the rotation has a real edge; negative OOS despite good train results = overfitting warning.
+                </p>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </div>
 
       {result && (
         <>
