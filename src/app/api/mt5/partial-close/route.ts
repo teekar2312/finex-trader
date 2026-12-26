@@ -68,9 +68,23 @@ export const POST = withErrorTracking(async (req: Request) => {
         },
       });
       // Create a child Trade row representing the closed portion.
+      // Synthetic ticket: decrement from the smallest existing ticket to stay
+      // unique even when multiple partial closes happen in the same second.
+      // (Negative range keeps synthetic IDs clearly separate from broker tickets.)
+      let minTicket = 0;
+      try {
+        const extreme = await db.trade.findFirst({
+          orderBy: { ticket: "asc" },
+          select: { ticket: true },
+        });
+        minTicket = extreme?.ticket ?? 0;
+      } catch {
+        minTicket = 0;
+      }
+      const syntheticTicket = (minTicket < 0 ? minTicket : 0) - 1;
       await db.trade.create({
         data: {
-          ticket: -Math.floor(Date.now() / 1000), // synthetic unique ticket for the closed portion
+          ticket: syntheticTicket,
           symbol: pos.symbol,
           type: pos.type,
           lots: closedVol,
