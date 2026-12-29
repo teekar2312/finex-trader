@@ -146,15 +146,114 @@ def order(req: OrderReq):
 @app.post("/close")
 def close(req: CloseReq):
     global _positions
+    closed = [p for p in _positions if p["ticket"] == req.ticket]
     _positions = [p for p in _positions if p["ticket"] != req.ticket]
+    for p in closed:
+        _deals.append(_deal_from_position(p, "CLIENT", p.get("profit", 0.0)))
     return {"ok": True, "closed": True}
 
 @app.post("/close-all")
 def close_all(req: CloseAllReq):
     global _positions
     n = len(_positions)
+    for p in _positions:
+        _deals.append(_deal_from_position(p, "CLIENT", p.get("profit", 0.0)))
     _positions = []
     return {"ok": True, "closed": n}
+
+# --- Reconciliation / trailing contract (mirrors bridge/mt5_bridge.py) ---
+
+_deals = []
+_trailing = {}          # {ticket: {symbol, trailingPips, activationPips, enabled}}
+_be_cfg = {"enabled": False, "triggerPips": 10.0, "offsetPips": 1.0}
+_trail_deal_ticket = 900000
+
+
+def _deal_from_position(p, reason, profit):
+    global _trail_deal_ticket
+    _trail_deal_ticket += 1
+    price = _price_for(p["symbol"])
+    return {
+        "ticket": _trail_deal_ticket,
+        "positionTicket": p["ticket"],
+        "symbol": p["symbol"],
+        "type": p["type"],
+        "volume": p["volume"],
+        "price": price,
+        "profit": float(profit),
+        "commission": 0.0,
+        "swap": 0.0,
+        "time": int(time.time()),
+        "reason": reason,
+        "comment": "mock",
+    }
+
+
+class ForceCloseReq(BaseModel):
+    ticket: int
+    profit: float = 0.0
+    reason: str = "SL"
+
+
+@app.post("/force-close")
+def force_close(req: ForceCloseReq):
+    """Test helper: simulate a broker-side SL/TP close of a live position."""
+    global _positions
+    target = next((p for p in _positions if p["ticket"] == req.ticket), None)
+    if target is None:
+        return {"ok": False, "error": f"position {req.ticket} not found"}
+    _positions = [p for p in _positions if p["ticket"] != req.ticket]
+    _deals.append(_deal_from_position(target, req.reason, req.profit))
+    return {"ok": True, "ticket": req.ticket, "reason": req.reason}
+
+
+@app.get("/deals")
+def deals(from_unix: int = 0, to_unix: int = 0):
+    to_ts = to_unix if to_unix > 0 else int(time.time())
+    from_ts = from_unix if from_unix > 0 else 0
+    out = [d for d in _deals if from_ts <= d["time"] <= to_ts]
+    return {"ok": True, "deals": out}
+
+
+class TrailingSetReq(BaseModel):
+    ticket: int
+    symbol: str = ""
+    enabled: bool = True
+    trailingPips: float = 15.0
+    activationPips: float = 10.0
+
+
+class BEConfigReq(BaseModel):
+    enabled: bool = True
+    triggerPips: float = 10.0
+    offsetPips: float = 1.0
+
+
+@app.post("/trailing/set")
+def trailing_set(req: TrailingSetReq):
+    if req.enabled:
+        _trailing[req.ticket] = {
+            "symbol": req.symbol,
+            "trailingPips": req.trailingPips,
+            "activationPips": req.activationPips,
+            "enabled": True,
+        }
+    else:
+        _trailing.pop(req.ticket, None)
+    return {"ok": True, "ticket": req.ticket, "active": req.enabled, "tracked": len(_trailing)}
+
+
+@app.get("/trailing/state")
+def trailing_state():
+    return {"ok": True, "trailing": {str(k): dict(v) for k, v in _trailing.items()}, "breakEven": dict(_be_cfg)}
+
+
+@app.post("/config/be")
+def config_be(req: BEConfigReq):
+    _be_cfg["enabled"] = req.enabled
+    _be_cfg["triggerPips"] = req.triggerPips
+    _be_cfg["offsetPips"] = req.offsetPips
+    return {"ok": True, "breakEven": dict(_be_cfg)}
 
 # === NEW ENDPOINTS ===
 
@@ -210,7 +309,8 @@ def root():
     return {"service": "Mock FINEX MT5 Bridge", "endpoints": [
         "/status", "/launch", "/connect", "/account", "/positions", "/symbols",
         "/candles", "/tick", "/order", "/close", "/close-all",
-        "/modify", "/pending-order", "/cancel-pending", "/pending-orders", "/partial-close"
+        "/modify", "/pending-order", "/cancel-pending", "/pending-orders", "/partial-close",
+        "/deals", "/force-close", "/trailing/set", "/trailing/state", "/config/be"
     ]}
 
 if __name__ == "__main__":

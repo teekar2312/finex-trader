@@ -1,10 +1,11 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { Activity, Moon, Sun, Wifi, WifiOff, RefreshCw, Keyboard } from "lucide-react";
+import { Activity, Moon, Sun, Wifi, WifiOff, RefreshCw, Keyboard, Volume2, VolumeX } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/hooks/useSession";
 import { useMt5Status } from "@/hooks/useMt5Status";
+import { isVoiceEnabled, setVoiceEnabled } from "@/hooks/useVoiceAlerts";
 import { useAppStore } from "@/lib/store";
 import type { DisplayMode, TradingMode } from "@/types";
 import { Button } from "@/components/ui/button";
@@ -18,6 +19,7 @@ import {
 } from "@/components/ui/select";
 import { KillSwitchPill } from "@/components/trading/KillSwitch";
 import { cn } from "@/lib/utils";
+import { useEffect, useState } from "react";
 
 interface AccountData {
   account: {
@@ -39,6 +41,10 @@ export function Topbar() {
   const displayMode = useAppStore((s) => s.displayMode);
   const setDisplayMode = useAppStore((s) => s.setDisplayMode);
   const setHotkeysOpen = useAppStore((s) => s.setHotkeysOpen);
+  const [voiceOn, setVoiceOn] = useState(false);
+
+  // Sync once from localStorage (client-only value).
+  useEffect(() => setVoiceOn(isVoiceEnabled()), []);
 
   const accountQ = useQuery<AccountData>({
     queryKey: ["mt5-account"],
@@ -153,6 +159,20 @@ export function Topbar() {
               <SelectItem value="minimal">Minimal</SelectItem>
             </SelectContent>
           </Select>
+
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-8 w-8"
+            title={voiceOn ? "Voice alerts ON — click to mute" : "Voice alerts OFF — click to enable (order fill, SL/TP, kill switch)"}
+            onClick={() => {
+              const next = !voiceOn;
+              setVoiceEnabled(next);
+              setVoiceOn(next);
+            }}
+          >
+            {voiceOn ? <Volume2 className="h-4 w-4 text-success" /> : <VolumeX className="h-4 w-4 text-muted-foreground" />}
+          </Button>
 
           <Button
             variant="ghost"

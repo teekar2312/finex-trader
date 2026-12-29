@@ -47,6 +47,8 @@ model Trade {
   // Journal
   notes         String?
   tags          String?
+  /// How the position was closed: MANUAL | SL | TP | SO | RECONCILED | ...
+  exitReason    String?
   createdAt     DateTime  @default(now())
 }
 

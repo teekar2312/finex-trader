@@ -136,6 +136,12 @@ export async function computeRiskStatus(
   const dailyBlocked = dailyPnlPct <= -cfg.dailyStopPct;
   const weeklyBlocked = weeklyPnlPct <= -cfg.weeklyStopPct;
 
+  // Equity-based auto kill switch: live equity vs day-start equity.
+  // Independent of the trade table — works even if trade rows are stale.
+  const equityVsStartPct = startEquity > 0 ? ((equity - startEquity) / startEquity) * 100 : 0;
+  const equityKillPct = cfg.equityKillEnabled === false ? 0 : (cfg.equityKillPct ?? 3);
+  const equityKillTriggered = equityKillPct > 0 && equityVsStartPct <= -equityKillPct;
+
   // persist blocked flag
   if (dailyBlocked) {
     await db.dailyStats.update({ where: { date: todayKey }, data: { blocked: true } }).catch(() => {});
@@ -164,6 +170,9 @@ export async function computeRiskStatus(
     sizeMultiplier: sizeMultiplier(drawdownFromPeakPct, cfg),
     riskPercent: cfg.riskPercent,
     peakEquity,
+    equityVsStartPct,
+    equityKillTriggered,
+    equityKillPct,
   };
 }
 

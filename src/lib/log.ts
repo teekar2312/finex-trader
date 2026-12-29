@@ -10,7 +10,8 @@ export type LogCategory =
   | "risk"
   | "ai"
   | "mt5"
-  | "news";
+  | "news"
+  | "strategy";
 
 function computeHash(prevHash: string | null, payload: {
   level: string;

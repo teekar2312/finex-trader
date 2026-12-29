@@ -1,8 +1,12 @@
 import { NextResponse } from "next/server";
 import { getSettings } from "@/lib/settings";
 import { getSessionState } from "@/lib/sessions";
-import { getAccount, getPositions, closeAll, closePosition, MAGIC_NUMBER } from "@/lib/mt5-client";
+import { getAccount, getPositions, closeAll, closePosition, modifyPosition, MAGIC_NUMBER } from "@/lib/mt5-client";
 import { computeRiskStatus } from "@/lib/risk";
+import { nextHighImpactEvent, newsRelevantCurrencies } from "@/lib/news-blackout";
+import { activateKillSwitch, isKillSwitchActive } from "@/lib/kill-switch";
+import { pushBreakEvenConfig } from "@/lib/mt5-client";
+import { pipSizeForDigits } from "@/lib/spread-guard";
 import { log } from "@/lib/log";
 import { notify } from "@/lib/notifications";
 import type { Mt5Position } from "@/types";
@@ -13,8 +17,11 @@ export const dynamic = "force-dynamic";
  * Cron endpoint - call every minute.
  * - If session has just ended (no active session) and autoCloseAtSessionEnd is on => close all.
  * - If daily stop hit and positions are open => flatten all.
+ * - Equity-based auto kill switch: live equity below day-start by equityKillPct => kill switch + flatten.
  * - Weekend gap protection: flatten everything after the Friday UTC cutoff.
  * - Max holding time: close positions held longer than maxHoldMinutes.
+ * - News protection: move profitable positions to break-even shortly before high-impact news.
+ * - Push auto break-even config to the bridge-side engine (kept in sync every tick).
  */
 
 /** True when we are past the Friday flatten cutoff (default 21:30 UTC). */
@@ -42,6 +49,15 @@ export async function POST() {
   const account = acctR.ok ? acctR.data : null;
   const positions = posR.ok ? (posR.data ?? []) : [];
 
+  // Keep the bridge-side auto break-even engine in sync with our settings.
+  if (positions.length > 0) {
+    void pushBreakEvenConfig(s.mt5BridgeUrl, {
+      enabled: s.risk.beEnabled !== false,
+      triggerPips: s.risk.beTriggerPips ?? 10,
+      offsetPips: s.risk.beOffsetPips ?? 1,
+    }).catch(() => {});
+  }
+
   if (positions.length === 0) {
     return NextResponse.json({ ok: true, actions: ["no-open-positions"], tradingAllowed: session.tradingAllowed });
   }
@@ -49,6 +65,26 @@ export async function POST() {
   // daily stop flattening
   if (account) {
     const risk = await computeRiskStatus(account, positions, s.pairs, s.risk);
+
+    // Equity-based auto kill switch — last line of defense, independent of
+    // the trade table: compares LIVE broker equity against day-start equity.
+    if (risk.equityKillTriggered && !(await isKillSwitchActive())) {
+      await activateKillSwitch(`auto: equity down ${risk.equityVsStartPct.toFixed(2)}% from day start (limit -${risk.equityKillPct}%)`, "equity-kill");
+      const r = await closeAll(s.mt5BridgeUrl, MAGIC_NUMBER);
+      actions.push(`equity-kill: kill switch ON, closed ${r.data?.closed ?? 0}`);
+      await log("error", "risk", "EQUITY KILL: live equity below day-start limit — kill switch activated, all positions flattened", {
+        equityVsStartPct: risk.equityVsStartPct,
+        limit: risk.equityKillPct,
+        closed: r.data?.closed ?? 0,
+      });
+      try {
+        await notify("kill_switch", `*EQUITY KILL SWITCH (AUTO)*\nEquity ${risk.equityVsStartPct.toFixed(2)}% from day start (limit -${risk.equityKillPct}%).\nAll positions flattened (${r.data?.closed ?? 0}). Trading frozen until you deactivate the kill switch.`);
+      } catch {
+        // ignore
+      }
+      return NextResponse.json({ ok: true, actions, tradingAllowed: false });
+    }
+
     if (risk.dailyBlocked) {
       const r = await closeAll(s.mt5BridgeUrl, MAGIC_NUMBER);
       actions.push(`daily-stop-flatten: closed ${r.data?.closed ?? 0}`);
@@ -100,6 +136,45 @@ export async function POST() {
       // ignore
     }
     return NextResponse.json({ ok: true, actions, tradingAllowed: session.tradingAllowed });
+  }
+
+  // News protection for OPEN positions: shortly before a high-impact release
+  // affecting a position's currencies, move profitable positions to
+  // break-even so a reversal spike cannot turn a winner into a loser.
+  if (s.risk.newsTightenEnabled !== false) {
+    const withinMin = s.risk.newsTightenBeforeMin ?? 5;
+    const tightened: number[] = [];
+    for (const p of positions) {
+      if (p.profit <= 0) continue; // only protect winners
+      const currencies = newsRelevantCurrencies(p.symbol);
+      const ev = await nextHighImpactEvent(currencies, withinMin);
+      if (!ev) continue;
+      const pair = s.pairs.find((x) => x.symbol.toUpperCase() === p.symbol.toUpperCase());
+      const pip = pipSizeForDigits(pair?.digits ?? 5);
+      const offsetPips = s.risk.beOffsetPips ?? 1;
+      const bePrice = p.type === "BUY" ? p.openPrice + offsetPips * pip : p.openPrice - offsetPips * pip;
+      // Skip when SL is already at/beyond break-even.
+      const alreadyProtected =
+        p.type === "BUY" ? p.sl >= bePrice : (p.sl > 0 && p.sl <= bePrice);
+      if (alreadyProtected) continue;
+      const r = await modifyPosition(s.mt5BridgeUrl, { ticket: p.ticket, sl: bePrice, tp: p.tp });
+      if (r.ok) {
+        tightened.push(p.ticket);
+        await log("info", "news", `News protection: SL moved to break-even before ${ev.country} ${ev.event}`, {
+          ticket: p.ticket,
+          symbol: p.symbol,
+          sl: bePrice,
+        });
+      }
+    }
+    if (tightened.length > 0) {
+      actions.push(`news-tighten: ${tightened.length} position(s) moved to break-even before high-impact news`);
+      try {
+        await notify("news_protection", `*NEWS PROTECTION*\n${tightened.length} profitable position(s) moved to break-even ahead of high-impact news.`);
+      } catch {
+        // ignore
+      }
+    }
   }
 
   // session-end auto close

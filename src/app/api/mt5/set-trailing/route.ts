@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSettings, saveSettings } from "@/lib/settings";
+import { setBridgeTrailing } from "@/lib/mt5-client";
 import { log } from "@/lib/log";
 import { db } from "@/lib/db";
 
@@ -22,7 +23,9 @@ interface SetTrailingBody {
  *
  * POST /api/mt5/set-trailing
  *   Two modes:
- *   - Per-position toggle: body { ticket, active } → updates Trade.trailingActive in DB.
+ *   - Per-position toggle: body { ticket, active } → updates Trade.trailingActive in DB
+ *     AND registers the ticket with the bridge-side 5s fast loop (falls back to
+ *     the Next.js trailing-check cron when the bridge is an older version).
  *   - Pair config: body { symbol, enabled, trailingPips?, activationPips? } → updates PairConfig in settings.
  */
 export async function GET(req: Request) {
@@ -50,12 +53,36 @@ export async function POST(req: Request) {
         where: { ticket: body.ticket },
         data: { trailingActive: body.active },
       }).catch(() => ({ count: 0 }));
+
+      // Register with the bridge-side 5s fast loop (best-effort; the Next.js
+      // 15s trailing-check cron remains as fallback for older bridges).
+      const s = await getSettings();
+      const tradeRow = await db.trade.findFirst({ where: { ticket: body.ticket }, select: { symbol: true } });
+      const symbol = tradeRow?.symbol ?? "";
+      const pair = s.pairs.find((p) => p.symbol.toUpperCase() === symbol.toUpperCase());
+      const trailingPips = pair?.trailingStopPips || 15;
+      const activationPips = pair?.trailingActivationPips || 10;
+      const bridgeR = await setBridgeTrailing(s.mt5BridgeUrl, {
+        ticket: body.ticket,
+        symbol,
+        enabled: body.active,
+        trailingPips,
+        activationPips,
+      });
+
       await log("info", "trade", `Trailing ${body.active ? "enabled" : "disabled"} for ticket ${body.ticket}`, {
         ticket: body.ticket,
         active: body.active,
         updated: updated.count,
+        bridgeLoop: bridgeR.ok ? "registered" : "fallback-cron",
       });
-      return NextResponse.json({ ok: true, ticket: body.ticket, active: body.active, updated: updated.count });
+      return NextResponse.json({
+        ok: true,
+        ticket: body.ticket,
+        active: body.active,
+        updated: updated.count,
+        bridgeLoop: bridgeR.ok ? "registered" : "fallback-cron",
+      });
     }
 
     // Mode 2: pair config (TrailingStopForm)

@@ -26,6 +26,9 @@ function makeRisk(): RiskStatus {
     sizeMultiplier: 1,
     riskPercent: 0.5,
     peakEquity: 10100,
+    equityVsStartPct: 0,
+    equityKillTriggered: false,
+    equityKillPct: 3,
   };
 }
 

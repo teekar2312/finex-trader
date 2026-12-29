@@ -129,6 +129,16 @@ function makeCollection<T extends Row>(defaults?: Record<string, () => unknown>)
       rows[idx] = { ...rows[idx], ...opts.data };
       return rows[idx];
     },
+    async updateMany(opts: { where: Record<string, unknown>; data: Partial<T> }) {
+      let count = 0;
+      for (let i = 0; i < rows.length; i++) {
+        if (matches(rows[i], opts.where)) {
+          rows[i] = { ...rows[i], ...opts.data };
+          count++;
+        }
+      }
+      return { count };
+    },
     async upsert(opts: {
       where: Record<string, unknown>;
       create: Partial<T>;

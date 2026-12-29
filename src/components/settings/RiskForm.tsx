@@ -7,7 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Slider } from "@/components/ui/slider";
-import { Loader2, Save, Sparkles } from "lucide-react";
+import { Switch } from "@/components/ui/switch";
+import { Loader2, Save, Sparkles, ShieldCheck } from "lucide-react";
 import { useSettings } from "@/hooks/useSettings";
 import type { RiskConfig } from "@/types";
 
@@ -35,6 +36,7 @@ export function RiskForm() {
   }
 
   const set = (k: keyof RiskConfig, v: number) => setForm((f) => ({ ...f, [k]: v }));
+  const setBool = (k: keyof RiskConfig, v: boolean) => setForm((f) => ({ ...f, [k]: v }));
 
   const submit = async () => {
     setBusy(true);
@@ -89,6 +91,79 @@ export function RiskForm() {
             AI signals below this confidence are flagged in the AI Signal card. In full-auto mode they are auto-rejected.
             Default 65%.
           </p>
+        </div>
+
+        {/* Advanced protections: BE, equity kill, news tighten, strategy cooldown */}
+        <div className="rounded-md border border-border p-3 space-y-4">
+          <div className="flex items-center gap-1.5">
+            <ShieldCheck className="h-4 w-4 text-primary" />
+            <span className="dm-text-base font-medium">Proteksi Lanjutan (otomatis)</span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <Label className="dm-text-sm">Auto Break-Even</Label>
+                <Switch
+                  checked={form.beEnabled !== false}
+                  onCheckedChange={(v) => setBool("beEnabled", v)}
+                  aria-label="Auto break-even"
+                />
+              </div>
+              <p className="dm-text-xs text-muted-foreground leading-snug">
+                Loop bridge 5 detik: SL digeser ke entry+offset begitu profit mencapai trigger.
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                <NumField label="Trigger (pips)" value={form.beTriggerPips ?? 10} step={1} onChange={(v) => set("beTriggerPips", v)} />
+                <NumField label="Offset (pips)" value={form.beOffsetPips ?? 1} step={0.5} onChange={(v) => set("beOffsetPips", v)} />
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <Label className="dm-text-sm">Equity Kill Switch (auto)</Label>
+                <Switch
+                  checked={form.equityKillEnabled !== false}
+                  onCheckedChange={(v) => setBool("equityKillEnabled", v)}
+                  aria-label="Equity kill switch"
+                />
+              </div>
+              <p className="dm-text-xs text-muted-foreground leading-snug">
+                Garis pertahanan terakhir: jika equity live turun melebihi batas dari equity awal hari, kill switch aktif + semua posisi ditutup.
+              </p>
+              <NumField label="Batas penurunan equity (% dari awal hari)" value={form.equityKillPct ?? 3} step={0.5} onChange={(v) => set("equityKillPct", v)} />
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <Label className="dm-text-sm">Proteksi Berita (posisi terbuka)</Label>
+                <Switch
+                  checked={form.newsTightenEnabled !== false}
+                  onCheckedChange={(v) => setBool("newsTightenEnabled", v)}
+                  aria-label="News tighten"
+                />
+              </div>
+              <p className="dm-text-xs text-muted-foreground leading-snug">
+                Beberapa menit sebelum berita high-impact, posisi yang profit dipindahkan ke break-even.
+              </p>
+              <NumField label="Jendela sebelum berita (menit)" value={form.newsTightenBeforeMin ?? 5} step={1} onChange={(v) => set("newsTightenBeforeMin", v)} />
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <Label className="dm-text-sm">Strategy Cooldown</Label>
+                <Switch
+                  checked={form.strategyCooldownEnabled !== false}
+                  onCheckedChange={(v) => setBool("strategyCooldownEnabled", v)}
+                  aria-label="Strategy cooldown"
+                />
+              </div>
+              <p className="dm-text-xs text-muted-foreground leading-snug">
+                Strategi yang mengalami N loss beruntun dalam sehari otomatis di-parkir sampai besok. Order manual tidak diblokir.
+              </p>
+              <NumField label="Loss beruntun maksimum" value={form.strategyMaxConsecutiveLosses ?? 3} step={1} onChange={(v) => set("strategyMaxConsecutiveLosses", v)} />
+            </div>
+          </div>
         </div>
 
         <Button onClick={submit} disabled={busy}>

@@ -61,6 +61,19 @@ export const DEFAULT_RISK: RiskConfig = {
   newsBlackoutEnabled: true,
   newsBlackoutBeforeMin: 30,
   newsBlackoutAfterMin: 2,
+  // Auto break-even (bridge-side 5s loop): SL -> entry+1 pip at +10 pips.
+  beEnabled: true,
+  beTriggerPips: 10,
+  beOffsetPips: 1,
+  // Equity kill switch: auto kill+flatten at -3% equity from day start.
+  equityKillEnabled: true,
+  equityKillPct: 3,
+  // News protection: profitable positions -> break-even 5 min before news.
+  newsTightenEnabled: true,
+  newsTightenBeforeMin: 5,
+  // Strategy cooldown: park a strategy after 3 straight losses today.
+  strategyCooldownEnabled: true,
+  strategyMaxConsecutiveLosses: 3,
 };
 
 /** Telegram events enabled by default. */
@@ -118,6 +131,15 @@ export async function getSettings(): Promise<Settings> {
     newsBlackoutEnabled: (raw.risk_news_blackout ?? String(DEFAULT_RISK.newsBlackoutEnabled ?? true)) === "true",
     newsBlackoutBeforeMin: num(raw.risk_news_blackout_before, DEFAULT_RISK.newsBlackoutBeforeMin ?? 30),
     newsBlackoutAfterMin: num(raw.risk_news_blackout_after, DEFAULT_RISK.newsBlackoutAfterMin ?? 2),
+    beEnabled: (raw.risk_be_enabled ?? String(DEFAULT_RISK.beEnabled ?? true)) === "true",
+    beTriggerPips: num(raw.risk_be_trigger, DEFAULT_RISK.beTriggerPips ?? 10),
+    beOffsetPips: num(raw.risk_be_offset, DEFAULT_RISK.beOffsetPips ?? 1),
+    equityKillEnabled: (raw.risk_equity_kill ?? String(DEFAULT_RISK.equityKillEnabled ?? true)) === "true",
+    equityKillPct: num(raw.risk_equity_kill_pct, DEFAULT_RISK.equityKillPct ?? 3),
+    newsTightenEnabled: (raw.risk_news_tighten ?? String(DEFAULT_RISK.newsTightenEnabled ?? true)) === "true",
+    newsTightenBeforeMin: num(raw.risk_news_tighten_before, DEFAULT_RISK.newsTightenBeforeMin ?? 5),
+    strategyCooldownEnabled: (raw.risk_strategy_cooldown ?? String(DEFAULT_RISK.strategyCooldownEnabled ?? true)) === "true",
+    strategyMaxConsecutiveLosses: num(raw.risk_strategy_cooldown_n, DEFAULT_RISK.strategyMaxConsecutiveLosses ?? 3),
   };
   const pairs = parseJson<PairConfig[]>(raw.pairs, DEFAULT_PAIRS);
   const strategies = parseJson<StrategyConfig[]>(raw.strategies, DEFAULT_STRATEGIES);
@@ -161,6 +183,12 @@ export async function getSettings(): Promise<Settings> {
       raw.telegram_events ?? JSON.stringify(DEFAULT_TELEGRAM_EVENTS),
       DEFAULT_TELEGRAM_EVENTS
     ),
+    // Inbound Telegram commands (/status, /flatten, /kill, ...). Opt-in.
+    telegramCommandsEnabled: (raw.telegram_commands ?? "false") === "true",
+    // In-process scheduler for the /api/auto/* safety jobs. Default ON —
+    // this is what makes equity-kill / daily-stop / reconciliation run
+    // without any external Windows Task Scheduler setup.
+    schedulerEnabled: (raw.scheduler_enabled ?? "true") === "true",
   };
 }
 
@@ -217,6 +245,10 @@ export async function saveSettings(patch: Partial<Settings>): Promise<void> {
   set("display_mode", patch.displayMode, false);
   set("telegram_bot_token", patch.telegramBotToken, true);
   set("telegram_chat_id", patch.telegramChatId, false);
+  if (patch.telegramCommandsEnabled !== undefined)
+    map["telegram_commands"] = { value: String(patch.telegramCommandsEnabled), encrypted: false };
+  if (patch.schedulerEnabled !== undefined)
+    map["scheduler_enabled"] = { value: String(patch.schedulerEnabled), encrypted: false };
 
   if (patch.risk) {
     map["risk_percent"] = { value: String(patch.risk.riskPercent), encrypted: false };
@@ -250,6 +282,24 @@ export async function saveSettings(patch: Partial<Settings>): Promise<void> {
       map["risk_news_blackout_before"] = { value: String(patch.risk.newsBlackoutBeforeMin), encrypted: false };
     if (patch.risk.newsBlackoutAfterMin !== undefined)
       map["risk_news_blackout_after"] = { value: String(patch.risk.newsBlackoutAfterMin), encrypted: false };
+    if (patch.risk.beEnabled !== undefined)
+      map["risk_be_enabled"] = { value: String(patch.risk.beEnabled), encrypted: false };
+    if (patch.risk.beTriggerPips !== undefined)
+      map["risk_be_trigger"] = { value: String(patch.risk.beTriggerPips), encrypted: false };
+    if (patch.risk.beOffsetPips !== undefined)
+      map["risk_be_offset"] = { value: String(patch.risk.beOffsetPips), encrypted: false };
+    if (patch.risk.equityKillEnabled !== undefined)
+      map["risk_equity_kill"] = { value: String(patch.risk.equityKillEnabled), encrypted: false };
+    if (patch.risk.equityKillPct !== undefined)
+      map["risk_equity_kill_pct"] = { value: String(patch.risk.equityKillPct), encrypted: false };
+    if (patch.risk.newsTightenEnabled !== undefined)
+      map["risk_news_tighten"] = { value: String(patch.risk.newsTightenEnabled), encrypted: false };
+    if (patch.risk.newsTightenBeforeMin !== undefined)
+      map["risk_news_tighten_before"] = { value: String(patch.risk.newsTightenBeforeMin), encrypted: false };
+    if (patch.risk.strategyCooldownEnabled !== undefined)
+      map["risk_strategy_cooldown"] = { value: String(patch.risk.strategyCooldownEnabled), encrypted: false };
+    if (patch.risk.strategyMaxConsecutiveLosses !== undefined)
+      map["risk_strategy_cooldown_n"] = { value: String(patch.risk.strategyMaxConsecutiveLosses), encrypted: false };
   }
 
   if (patch.pairs) {

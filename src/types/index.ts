@@ -63,6 +63,28 @@ export interface Mt5Tick {
   time: Date;
 }
 
+/** A closed deal from the broker's history (DEAL_ENTRY_OUT) — used by reconciliation. */
+export interface Mt5Deal {
+  ticket: number;
+  positionTicket: number;
+  symbol: string;
+  type: OrderSide;
+  volume: number;
+  price: number;
+  profit: number;
+  commission: number;
+  swap: number;
+  time: number; // unix seconds
+  reason: string; // SL | TP | SO | CLIENT | EXPERT | ...
+  comment: string;
+}
+
+/** Bridge-side trailing/BE engine state (GET /trailing/state). */
+export interface BridgeTrailingState {
+  trailing: Record<string, { symbol: string; trailingPips: number; activationPips: number; enabled: boolean }>;
+  breakEven: { enabled: boolean; triggerPips: number; offsetPips: number };
+}
+
 export interface Candle {
   time: number;
   open: number;
@@ -129,6 +151,13 @@ export interface RiskStatus {
   sizeMultiplier: number;
   riskPercent: number;
   peakEquity: number | null;
+  // ---- Equity-based auto kill switch ----
+  /** Live equity vs day-start equity, in %. Negative = down from day start. */
+  equityVsStartPct: number;
+  /** True when live equity dropped beyond equityKillPct from day start. */
+  equityKillTriggered: boolean;
+  /** Configured max intraday equity drawdown (%). */
+  equityKillPct: number;
 }
 
 export interface PairConfig {
@@ -183,6 +212,28 @@ export interface RiskConfig {
   newsBlackoutBeforeMin?: number;
   /** Minutes after release still blocked (Phase 1 no-entry zone). Default 2. */
   newsBlackoutAfterMin?: number;
+  // ---- Auto break-even (executed by the bridge-side loop every 5s) ----
+  /** Move SL to entry+offset once profit reaches beTriggerPips. Default true. */
+  beEnabled?: boolean;
+  /** Profit (pips) required before SL moves to break-even. Default 10. */
+  beTriggerPips?: number;
+  /** SL offset beyond entry when BE triggers, to cover spread/commission. Default 1. */
+  beOffsetPips?: number;
+  // ---- Equity-based auto kill switch (last line of defense) ----
+  /** Auto-activate kill switch + flatten when live equity drops this far below day-start equity. Default true. */
+  equityKillEnabled?: boolean;
+  /** Max intraday equity drawdown (%) from day-start before auto kill. Default 3. */
+  equityKillPct?: number;
+  // ---- News protection for OPEN positions ----
+  /** Move profitable positions to break-even shortly before high-impact news. Default true. */
+  newsTightenEnabled?: boolean;
+  /** Minutes before a high-impact event to tighten open positions. Default 5. */
+  newsTightenBeforeMin?: number;
+  // ---- Strategy cooldown ----
+  /** Block a strategy after N consecutive losing trades. Default true. */
+  strategyCooldownEnabled?: boolean;
+  /** Consecutive losses before the strategy is parked for the day. Default 3. */
+  strategyMaxConsecutiveLosses?: number;
 }
 
 export interface SessionConfig {
@@ -242,6 +293,10 @@ export interface Settings {
   telegramChatId?: string;
   /** Events that should trigger a notification. */
   telegramEvents?: string[];
+  /** Inbound Telegram commands (/status, /flatten, /kill...). Default false. */
+  telegramCommandsEnabled?: boolean;
+  /** In-process scheduler for the /api/auto/* safety jobs. Default true. */
+  schedulerEnabled?: boolean;
 }
 
 // ---- New shared types (FE agent) ----

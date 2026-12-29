@@ -24,6 +24,7 @@ from __future__ import annotations
 import os
 import sys
 import time
+import threading
 import subprocess
 from typing import Any, Dict, List, Optional
 
@@ -209,6 +210,216 @@ class CancelPendingReq(BaseModel):
 class PartialCloseReq(BaseModel):
     ticket: int
     volume: float
+
+
+class TrailingSetReq(BaseModel):
+    ticket: int
+    symbol: str = ""
+    enabled: bool = True
+    trailingPips: float = 15.0
+    activationPips: float = 10.0
+
+
+class BEConfigReq(BaseModel):
+    enabled: bool = True
+    triggerPips: float = 10.0
+    offsetPips: float = 1.0
+
+
+# ---------------------------------------------------------------------------
+# Bridge-side trailing stop + auto break-even engine (Tier-1/2 features).
+#
+# The Next.js trailing-check cron runs at best once every ~15s — too slow for
+# XAU scalps. This background thread runs every 5 seconds INSIDE the bridge
+# process, so trailing/BE keep working even when the web app is closed.
+#
+# State (guarded by _TRAIL_LOCK):
+#   _TRAILING: {ticket: {symbol, trailingPips, activationPips}}
+#   _BE_CFG:   {enabled, triggerPips, offsetPips}
+# ---------------------------------------------------------------------------
+_TRAIL_LOCK = threading.Lock()
+_TRAILING: Dict[int, Dict[str, Any]] = {}
+_BE_CFG: Dict[str, Any] = {"enabled": False, "triggerPips": 10.0, "offsetPips": 1.0}
+_TRAIL_THREAD_STARTED = False
+
+
+def _pip_size(symbol: str) -> Optional[float]:
+    """Pip size from symbol digits (pip = 10 * point for FX/JPY/gold)."""
+    if mt5 is None:
+        return None
+    try:
+        info = mt5.symbol_info(symbol)
+        if info is None:
+            return None
+        return 10.0 * info.point
+    except Exception:
+        return None
+
+
+def _modify_sl(ticket: int, symbol: str, sl: float, tp: float) -> bool:
+    """Send TRADE_ACTION_SLTP; returns True on success."""
+    if mt5 is None:
+        return False
+    request = {
+        "action": mt5.TRADE_ACTION_SLTP,
+        "symbol": symbol,
+        "position": ticket,
+        "sl": float(sl),
+        "tp": float(tp),
+    }
+    result = mt5.order_send(request)
+    return result is not None and result.retcode == mt5.TRADE_RETCODE_DONE
+
+
+def _trail_loop() -> None:
+    """Every 5s: apply break-even + trailing to our positions."""
+    while True:
+        time.sleep(5)
+        if not MT5_AVAILABLE or mt5 is None:
+            continue
+        try:
+            if not _login():
+                continue
+            positions = mt5.positions_get() or []
+            with _TRAIL_LOCK:
+                trail_map = dict(_TRAILING)
+                be_cfg = dict(_BE_CFG)
+            for p in positions:
+                if p.magic != MAGIC_NUMBER:
+                    continue
+                pip = _pip_size(p.symbol)
+                if not pip or pip <= 0:
+                    continue
+                is_buy = p.type == mt5.POSITION_TYPE_BUY
+                # Current profit in pips (mark price = bid for BUY, ask for SELL).
+                tick = mt5.symbol_info_tick(p.symbol)
+                if tick is None:
+                    continue
+                mark = tick.bid if is_buy else tick.ask
+                open_price = p.price_open
+                profit_pips = ((mark - open_price) if is_buy else (open_price - mark)) / pip
+
+                # ---- Auto break-even (applies to ALL our positions). ----
+                if be_cfg.get("enabled") and profit_pips >= float(be_cfg.get("triggerPips", 10)):
+                    offset = float(be_cfg.get("offsetPips", 1)) * pip
+                    be_price = open_price + offset if is_buy else open_price - offset
+                    # Only ever move SL in the position's favour (BUY: up).
+                    if p.sl == 0 or (is_buy and be_price > p.sl) or (not is_buy and be_price < p.sl):
+                        _modify_sl(p.ticket, p.symbol, be_price, p.tp)
+
+                # ---- Trailing stop (opt-in per ticket via /trailing/set). ----
+                tcfg = trail_map.get(p.ticket)
+                if not tcfg or not tcfg.get("enabled", True):
+                    continue
+                act = float(tcfg.get("activationPips", 10))
+                dist = float(tcfg.get("trailingPips", 15))
+                if profit_pips < act:
+                    continue
+                new_sl = (mark - dist * pip) if is_buy else (mark + dist * pip)
+                # Only tighten, never loosen.
+                if p.sl == 0 or (is_buy and new_sl > p.sl) or (not is_buy and new_sl < p.sl):
+                    _modify_sl(p.ticket, p.symbol, new_sl, p.tp)
+        except Exception as e:  # pragma: no cover
+            print(f"[bridge] trail loop error: {e}", file=sys.stderr)
+
+
+def _start_trail_thread() -> None:
+    global _TRAIL_THREAD_STARTED
+    if _TRAIL_THREAD_STARTED:
+        return
+    _TRAIL_THREAD_STARTED = True
+    t = threading.Thread(target=_trail_loop, name="finex-trail", daemon=True)
+    t.start()
+
+
+@app.post("/trailing/set")
+def trailing_set(req: TrailingSetReq) -> Dict[str, Any]:
+    """Enable/disable bridge-side trailing for a position ticket."""
+    with _TRAIL_LOCK:
+        if req.enabled:
+            _TRAILING[req.ticket] = {
+                "symbol": req.symbol,
+                "trailingPips": req.trailingPips,
+                "activationPips": req.activationPips,
+                "enabled": True,
+            }
+        else:
+            _TRAILING.pop(req.ticket, None)
+    return {"ok": True, "ticket": req.ticket, "active": req.enabled, "tracked": len(_TRAILING)}
+
+
+@app.get("/trailing/state")
+def trailing_state() -> Dict[str, Any]:
+    with _TRAIL_LOCK:
+        return {
+            "ok": True,
+            "trailing": {str(k): dict(v) for k, v in _TRAILING.items()},
+            "breakEven": dict(_BE_CFG),
+        }
+
+
+@app.post("/config/be")
+def config_be(req: BEConfigReq) -> Dict[str, Any]:
+    """Configure the bridge-side auto break-even engine (pushed from Next.js)."""
+    with _TRAIL_LOCK:
+        _BE_CFG["enabled"] = req.enabled
+        _BE_CFG["triggerPips"] = req.triggerPips
+        _BE_CFG["offsetPips"] = req.offsetPips
+    return {"ok": True, "breakEven": dict(_BE_CFG)}
+
+
+@app.get("/deals")
+def deals(from_unix: int = 0, to_unix: int = 0) -> Dict[str, Any]:
+    """Closed-deal history (DEAL_ENTRY_OUT) for reconciliation.
+
+    Used by the Next.js reconcile job to fetch real exit price / profit for
+    positions closed broker-side (SL/TP hit while the app was away).
+    """
+    if not _login():
+        return {"ok": False, "deals": []}
+    to_ts = to_unix if to_unix > 0 else int(time.time())
+    from_ts = from_unix if from_unix > 0 else to_ts - 7 * 86400
+    try:
+        raw = mt5.history_deals_get(from_ts, to_ts) or []
+    except Exception as e:
+        return {"ok": False, "error": str(e), "deals": []}
+    out = []
+    for d in raw:
+        try:
+            if getattr(d, "entry", 0) != mt5.DEAL_ENTRY_OUT:
+                continue
+            reason_map = {
+                getattr(mt5, "DEAL_REASON_SL", 4): "SL",
+                getattr(mt5, "DEAL_REASON_TP", 5): "TP",
+                getattr(mt5, "DEAL_REASON_SO", 6): "SO",
+                getattr(mt5, "DEAL_REASON_CLIENT", 0): "CLIENT",
+                getattr(mt5, "DEAL_REASON_MOBILE", 1): "MOBILE",
+                getattr(mt5, "DEAL_REASON_WEB", 2): "WEB",
+                getattr(mt5, "DEAL_REASON_EXPERT", 3): "EXPERT",
+            }
+            out.append(
+                {
+                    "ticket": d.ticket,
+                    "positionTicket": d.position_id,
+                    "symbol": d.symbol,
+                    "type": "BUY" if d.type == mt5.DEAL_TYPE_BUY else "SELL",
+                    "volume": d.volume,
+                    "price": d.price,
+                    "profit": d.profit,
+                    "commission": getattr(d, "commission", 0.0) or 0.0,
+                    "swap": getattr(d, "swap", 0.0) or 0.0,
+                    "time": int(d.time),
+                    "reason": reason_map.get(getattr(d, "reason", -1), "OTHER"),
+                    "comment": getattr(d, "comment", "") or "",
+                }
+            )
+        except Exception:
+            continue
+    return {"ok": True, "deals": out}
+
+
+# Start the trailing/BE engine with the bridge itself.
+_start_trail_thread()
 
 
 # Pending-order type map (defined lazily after mt5 import success).

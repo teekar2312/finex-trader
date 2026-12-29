@@ -6,6 +6,7 @@ import { computeRiskStatus, positionSize, applyLadder, preTradeGuard } from "@/l
 import { checkSpread, pipSizeForDigits } from "@/lib/spread-guard";
 import { dynamicStops } from "@/lib/atr";
 import { checkNewsBlackout } from "@/lib/news-blackout";
+import { checkStrategyCooldown } from "@/lib/strategy-guard";
 import { isKillSwitchActive } from "@/lib/kill-switch";
 import { hasPin, verifyPin } from "@/lib/pin";
 import { checkRateLimit } from "@/lib/rate-limit";
@@ -70,6 +71,24 @@ export const POST = withErrorTracking(async (req: Request) => {
   if (!session.tradingAllowed && !(fullAuto && body.bypassSession)) {
     await log("warn", "trade", `Order blocked by session: ${symbol} ${side}`, { reason: session.blockReason });
     return NextResponse.json({ error: `Trading blocked: ${session.blockReason}` }, { status: 403 });
+  }
+
+  // 1b) Strategy cooldown: park a strategy after N consecutive losses today.
+  if (s.risk.strategyCooldownEnabled !== false && body.strategy) {
+    const cooldown = await checkStrategyCooldown(
+      body.strategy,
+      s.risk.strategyMaxConsecutiveLosses ?? 3
+    );
+    if (cooldown.blocked) {
+      await log("warn", "strategy", `Order blocked by strategy cooldown: ${symbol} ${side}`, {
+        strategy: body.strategy,
+        consecutiveLosses: cooldown.consecutiveLosses,
+      });
+      return NextResponse.json(
+        { error: cooldown.reason, blockedBy: "strategy-cooldown" },
+        { status: 403 }
+      );
+    }
   }
 
   // 2) Account + positions + tick (for accurate entry price) + risk status

@@ -5,6 +5,7 @@ import { Sidebar, MobileNav } from "@/components/layout/Sidebar";
 import { Topbar } from "@/components/layout/Topbar";
 import { useAppStore, type ViewId } from "@/lib/store";
 import { useWebSocket } from "@/hooks/useWebSocket";
+import { useVoiceAlerts } from "@/hooks/useVoiceAlerts";
 import { DashboardView } from "@/components/views/DashboardView";
 import { ChartView } from "@/components/views/ChartView";
 import { PositionsView } from "@/components/views/PositionsView";
@@ -22,6 +23,8 @@ export default function Home() {
   const displayMode = useAppStore((s) => s.displayMode);
   const setView = useAppStore((s) => s.setView);
   const ws = useWebSocket();
+  // Voice alerts react to the same SSE stream (single connection).
+  useVoiceAlerts(ws.lastEvent);
 
   // ensure display mode attribute is applied on first paint
   useEffect(() => {

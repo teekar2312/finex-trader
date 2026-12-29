@@ -34,6 +34,45 @@ export interface BlackoutResult {
 }
 
 /**
+ * The next high-impact event (if any) affecting `currencies` within
+ * `withinMin` minutes from now. Used by the open-position news protection
+ * (move profitable positions to break-even shortly before the release).
+ */
+export async function nextHighImpactEvent(
+  currencies: string[],
+  withinMin: number,
+  opts: { now?: Date } = {}
+): Promise<NewsEvent | null> {
+  if (currencies.length === 0) return null;
+  const now = (opts.now ?? new Date()).getTime();
+  const to = new Date(now + withinMin * 60_000);
+  const rows = await db.newsEvent.findMany({
+    where: {
+      impact: "high",
+      country: { in: currencies },
+      time: { gte: new Date(now), lte: to },
+    },
+    orderBy: { time: "asc" },
+    take: 1,
+  });
+  if (rows.length === 0) return null;
+  const r = rows[0];
+  return {
+    id: r.id,
+    externalId: r.externalId,
+    time: r.time,
+    country: r.country,
+    event: r.event,
+    impact: r.impact as "high" | "medium" | "low",
+    previous: r.previous,
+    forecast: r.forecast,
+    actual: r.actual,
+    deviation: r.deviation,
+    phase: r.phase,
+  };
+}
+
+/**
  * Check whether new entries for `symbol` are currently blocked by news.
  * Reads high-impact events from the NewsEvent table (populated by the
  * economic-calendar sync). When the table has no relevant rows the guard

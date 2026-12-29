@@ -1,4 +1,4 @@
-import type { Candle, Mt5Account, Mt5Position, Mt5Tick, OrderSide, SymbolInfo } from "@/types";
+import type { BridgeTrailingState, Candle, Mt5Account, Mt5Deal, Mt5Position, Mt5Tick, OrderSide, SymbolInfo } from "@/types";
 
 /**
  * HTTP client for the Python MT5 bridge (FastAPI on port 8787, Windows side).
@@ -349,3 +349,69 @@ export function mockTick(symbol: string): Mt5Tick {
 }
 
 export const MAGIC_NUMBER = 88421; // FINEX magic for orders placed by this bot
+
+// ---------------------------------------------------------------------------
+// Bridge-side engine endpoints (trailing/BE loop + deal history)
+// ---------------------------------------------------------------------------
+
+/** Fetch closed deals (DEAL_ENTRY_OUT) for reconciliation. */
+export async function getDeals(
+  bridgeUrl: string,
+  fromUnix: number,
+  toUnix: number
+): Promise<BridgeResponse<Mt5Deal[]>> {
+  const r = await call<{ ok: boolean; deals?: Mt5Deal[]; error?: string }>(
+    bridgeUrl,
+    `/deals?from_unix=${fromUnix}&to_unix=${toUnix}`,
+    { method: "GET" }
+  );
+  if (!r.reachable) return { ...r, data: [] };
+  if (!r.ok || !r.data) return { ok: false, reachable: true, error: r.error ?? "deals unavailable", data: [] };
+  return { ok: !!r.data.ok, reachable: true, error: r.data.error, data: r.data.deals ?? [] };
+}
+
+/** Enable/disable bridge-side trailing for one ticket (5s fast loop). */
+export async function setBridgeTrailing(
+  bridgeUrl: string,
+  params: { ticket: number; symbol: string; enabled: boolean; trailingPips: number; activationPips: number }
+): Promise<BridgeResponse<{ tracked: number }>> {
+  const r = await call<{ ok: boolean; tracked?: number; error?: string }>(bridgeUrl, "/trailing/set", {
+    method: "POST",
+    body: JSON.stringify(params),
+  });
+  if (!r.reachable) return { ...r, data: undefined };
+  if (!r.ok || !r.data) return { ok: false, reachable: true, error: r.error ?? "trailing/set failed", data: undefined };
+  return { ok: !!r.data.ok, reachable: true, error: r.data.error, data: { tracked: r.data.tracked ?? 0 } };
+}
+
+/** Read the bridge-side trailing/BE engine state. */
+export async function getBridgeTrailingState(
+  bridgeUrl: string
+): Promise<BridgeResponse<BridgeTrailingState>> {
+  const r = await call<{ ok: boolean; trailing?: BridgeTrailingState["trailing"]; breakEven?: BridgeTrailingState["breakEven"]; error?: string }>(
+    bridgeUrl,
+    "/trailing/state",
+    { method: "GET" }
+  );
+  if (!r.reachable) return { ...r, data: { trailing: {}, breakEven: { enabled: false, triggerPips: 10, offsetPips: 1 } } };
+  if (!r.ok || !r.data) return { ok: false, reachable: true, error: r.error ?? "trailing/state failed", data: { trailing: {}, breakEven: { enabled: false, triggerPips: 10, offsetPips: 1 } } };
+  return {
+    ok: !!r.data.ok,
+    reachable: true,
+    error: r.data.error,
+    data: { trailing: r.data.trailing ?? {}, breakEven: r.data.breakEven ?? { enabled: false, triggerPips: 10, offsetPips: 1 } },
+  };
+}
+
+/** Push auto break-even configuration to the bridge-side engine. */
+export async function pushBreakEvenConfig(
+  bridgeUrl: string,
+  cfg: { enabled: boolean; triggerPips: number; offsetPips: number }
+): Promise<BridgeResponse<unknown>> {
+  const r = await call<{ ok: boolean; error?: string }>(bridgeUrl, "/config/be", {
+    method: "POST",
+    body: JSON.stringify(cfg),
+  });
+  if (!r.reachable) return { ...r, data: undefined };
+  return { ok: r.ok && !!r.data?.ok, reachable: true, error: r.data?.error, data: r.data };
+}

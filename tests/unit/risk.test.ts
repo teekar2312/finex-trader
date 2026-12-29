@@ -37,6 +37,9 @@ function baseRisk(): RiskStatus {
     sizeMultiplier: 1,
     riskPercent: 0.5,
     peakEquity: 10000,
+    equityVsStartPct: 0,
+    equityKillTriggered: false,
+    equityKillPct: 3,
   };
 }
 

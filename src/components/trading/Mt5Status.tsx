@@ -2,7 +2,7 @@
 
 import { useMt5Status } from "@/hooks/useMt5Status";
 import { useQuery } from "@tanstack/react-query";
-import { Rocket, Wifi, WifiOff, AlertTriangle, CheckCircle2, Activity, Timer } from "lucide-react";
+import { Rocket, Wifi, WifiOff, AlertTriangle, CheckCircle2, Activity, Timer, Clock } from "lucide-react";
 import { toast } from "sonner";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -28,8 +28,27 @@ interface AccountData {
   error?: string;
 }
 
+interface SchedulerData {
+  started: boolean;
+  enabled: boolean;
+  jobs: { name: string; intervalMs: number; lastRunAt: number | null; lastError: string | null; runs: number; errors: number; running: boolean }[];
+}
+
 export function Mt5Status() {
   const { data: mt5, refetch } = useMt5Status();
+  const schedQ = useQuery<SchedulerData>({
+    queryKey: ["scheduler-status"],
+    queryFn: async () => {
+      try {
+        const r = await fetch("/api/scheduler/status");
+        if (!r.ok) return { started: false, enabled: false, jobs: [] };
+        return (await r.json()) as SchedulerData;
+      } catch {
+        return { started: false, enabled: false, jobs: [] };
+      }
+    },
+    refetchInterval: 30000,
+  });
   const accountQ = useQuery<AccountData>({
     queryKey: ["mt5-account"],
     queryFn: async () => {
@@ -121,6 +140,35 @@ export function Mt5Status() {
               : "Disconnected"}
           </span>
         </div>
+
+        {/* Internal scheduler row: proves the safety loop is alive */}
+        {(() => {
+          const sched = schedQ.data;
+          const core = sched?.jobs.find((j) => j.name === "close-check");
+          const healthy = !!(sched?.started && sched?.enabled && core?.lastRunAt);
+          const lastAgo = core?.lastRunAt ? Math.max(0, Math.round((Date.now() - core.lastRunAt) / 1000)) : null;
+          const failing = sched?.jobs.some((j) => j.lastError && j.errors > 0);
+          return (
+            <div className="flex items-center gap-2 dm-text-sm border-t border-border pt-2">
+              <Clock className={cn("h-4 w-4", healthy ? "text-success" : "text-destructive")} />
+              <span className={cn("font-medium", healthy ? "text-success" : "text-destructive")}>
+                {healthy
+                  ? `Scheduler aktif · close-check ${lastAgo !== null ? `${lastAgo}s lalu` : ""}`
+                  : sched?.started
+                    ? "Scheduler paused (Settings)"
+                    : "Scheduler tidak berjalan"}
+              </span>
+              {failing && (
+                <Badge variant="outline" className="dm-text-xs border-warning/40 text-warning">
+                  {sched?.jobs.filter((j) => j.lastError).length} job error
+                </Badge>
+              )}
+              <span className="ml-auto dm-text-xs text-muted-foreground" title={sched?.jobs.map((j) => `${j.name}: ${j.runs} runs${j.lastError ? ` (err: ${j.lastError})` : ""}`).join(" · ")}>
+                {sched?.jobs.length ?? 0} job otomatis
+              </span>
+            </div>
+          );
+        })()}
 
         {/* Health metrics */}
         <div className="grid grid-cols-3 gap-2 dm-text-sm">

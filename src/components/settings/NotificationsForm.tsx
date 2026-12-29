@@ -29,12 +29,14 @@ export function NotificationsForm() {
   const [token, setToken] = useState("");
   const [chatId, setChatId] = useState("");
   const [events, setEvents] = useState<string[]>([]);
+  const [commands, setCommands] = useState(false);
 
   const [synced, setSynced] = useState(false);
   if (settings && !synced) {
     setToken(settings.telegramBotToken ?? "");
     setChatId(settings.telegramChatId ?? "");
     setEvents(settings.telegramEvents ?? EVENT_OPTIONS.map((e) => e.id));
+    setCommands(settings.telegramCommandsEnabled ?? false);
     setSynced(true);
   }
 
@@ -45,7 +47,7 @@ export function NotificationsForm() {
   const submit = async () => {
     setBusy(true);
     try {
-      const res = await save({ telegramBotToken: token, telegramChatId: chatId, telegramEvents: events });
+      const res = await save({ telegramBotToken: token, telegramChatId: chatId, telegramEvents: events, telegramCommandsEnabled: commands });
       if (res.ok) toast.success("Notification settings saved");
       else toast.error(res.error || "Save failed");
     } finally {
@@ -112,6 +114,18 @@ export function NotificationsForm() {
               );
             })}
           </div>
+        </div>
+
+        {/* Remote control via Telegram commands */}
+        <div className="flex items-start justify-between gap-3 rounded-md border border-border p-3">
+          <div className="space-y-0.5">
+            <Label className="dm-text-sm">Remote Control (perintah masuk)</Label>
+            <p className="dm-text-xs text-muted-foreground leading-snug">
+              Aktifkan untuk mengendalikan trading dari HP via bot yang sama: /status, /positions, /close &lt;ticket&gt;, /flatten, /kill.
+              Hanya Chat ID di atas yang diizinkan.
+            </p>
+          </div>
+          <Switch checked={commands} onCheckedChange={setCommands} aria-label="Telegram remote control" />
         </div>
 
         <div className="flex flex-wrap gap-2">

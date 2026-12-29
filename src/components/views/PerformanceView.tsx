@@ -27,6 +27,7 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { TradeReplay } from "@/components/trading/TradeReplay";
 import type { AttributionRow, DisciplineReport, MonteCarloResult, Settings } from "@/types";
 
 interface TradeRow {
@@ -203,6 +204,7 @@ export function PerformanceView() {
           <TabsTrigger value="attribution">Attribution</TabsTrigger>
           <TabsTrigger value="risk">Risk Simulation</TabsTrigger>
           <TabsTrigger value="discipline">Discipline</TabsTrigger>
+          <TabsTrigger value="replay">Replay</TabsTrigger>
         </TabsList>
 
         <TabsContent value="overview" className="space-y-4">
@@ -401,6 +403,10 @@ export function PerformanceView() {
         </TabsContent>
 
         {/* ---- Discipline tab ---- */}
+        <TabsContent value="replay" className="space-y-4">
+          <TradeReplay />
+        </TabsContent>
+
         <TabsContent value="discipline" className="space-y-4">
           <Card>
             <CardHeader className="pb-2">
