@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 import time
 import os
+from datetime import datetime, timezone
 
 app = FastAPI()
 # Respect ALLOWED_ORIGINS like the real bridge
@@ -51,8 +52,7 @@ class PendingOrderReq(BaseModel):
     price: float
     sl: float = 0.0
     tp: float = 0.0
-    expiration: str | None = None
-    magic: int = 88421
+    expiration: int | None = None  # unix seconds (matches bridge/mt5_bridge.py)
 
 class CancelPendingReq(BaseModel):
     ticket: int
@@ -139,7 +139,7 @@ def order(req: OrderReq):
     _positions.append({
         "ticket": ticket, "symbol": req.symbol, "type": req.type, "volume": req.lots,
         "openPrice": price, "sl": req.sl, "tp": req.tp, "profit": 0.0,
-        "openTime": "2026-12-09T00:00:00Z", "swap": 0.0, "comment": "FINEX-trader"
+        "openTime": datetime.now(timezone.utc).isoformat(), "swap": 0.0, "comment": "FINEX-trader"
     })
     return {"ok": True, "ticket": ticket, "price": price}
 

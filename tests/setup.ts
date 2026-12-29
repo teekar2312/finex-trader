@@ -50,7 +50,7 @@ function makeCollection<T extends Row>(defaults?: Record<string, () => unknown>)
         }
       }
       if (opts?.take !== undefined) out = out.slice(0, opts.take);
-      if (opts?.select) out = out.map((r) => project(r, opts.select as Record<string, boolean>));
+      if (opts?.select) out = out.map((r) => project(r, opts.select as Record<string, boolean>)) as T[];
       return out;
     },
     async findFirst(opts?: { where?: Record<string, unknown>; orderBy?: unknown; select?: unknown }) {

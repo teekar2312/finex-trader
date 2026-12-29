@@ -6,7 +6,7 @@ import { notify } from "@/lib/notifications";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(_req?: Request) {
   try {
     const st = await getKillSwitchState();
     return NextResponse.json({

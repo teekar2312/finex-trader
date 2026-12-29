@@ -57,7 +57,9 @@ export async function GET() {
       return (a.calibrationError ?? 0) - (b.calibrationError ?? 0);
     });
     const bestModel = rows[0] ?? null;
-    const report: AiPerformanceReport = { rows, bestModel };
+    // `bestThisWeek` is the field the UI banner reads; keep `bestModel` for
+    // backward compatibility with older clients/tests.
+    const report: AiPerformanceReport = { rows, bestModel, bestThisWeek: bestModel };
     return NextResponse.json({ ok: true, ...report });
   } catch (e) {
     return NextResponse.json({ error: String(e) }, { status: 500 });

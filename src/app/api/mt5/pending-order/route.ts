@@ -23,7 +23,8 @@ interface PendingBody {
   sl?: number;
   tp?: number;
   stopPips?: number;
-  expiration?: number; // unix seconds
+  /** Unix seconds OR ISO/datetime-local string (the UI sends datetime-local). */
+  expiration?: number | string;
   strategy?: string;
   aiProvider?: string;
   aiModel?: string;
@@ -42,6 +43,24 @@ export async function POST(req: Request) {
     const symbol = (body.symbol || "").toUpperCase();
     if (!symbol) return NextResponse.json({ error: "symbol required" }, { status: 400 });
     const ptype = body.type;
+    // Normalize expiration: accept unix seconds (number) or ISO/datetime-local
+    // string from the UI's <input type="datetime-local">. Output: unix seconds.
+    let expirationSec = 0;
+    if (body.expiration !== undefined && body.expiration !== null && body.expiration !== 0 && body.expiration !== "") {
+      const raw: unknown = body.expiration;
+      if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+        expirationSec = Math.floor(raw);
+      } else if (typeof raw === "string" && raw.trim()) {
+        const parsed = Date.parse(raw);
+        if (!Number.isNaN(parsed)) expirationSec = Math.floor(parsed / 1000);
+      }
+      if (expirationSec && expirationSec < Math.floor(Date.now() / 1000) + 60) {
+        return NextResponse.json({ error: "Expiration must be at least 1 minute in the future" }, { status: 400 });
+      }
+      if (!expirationSec) {
+        return NextResponse.json({ error: "Invalid expiration value" }, { status: 400 });
+      }
+    }
     if (ptype !== "BUY_STOP" && ptype !== "SELL_STOP" && ptype !== "BUY_LIMIT" && ptype !== "SELL_LIMIT") {
       return NextResponse.json({ error: "type must be BUY_STOP|SELL_STOP|BUY_LIMIT|SELL_LIMIT" }, { status: 400 });
     }
@@ -179,7 +198,7 @@ export async function POST(req: Request) {
       price,
       sl,
       tp,
-      expiration: body.expiration,
+      expiration: expirationSec || undefined,
     });
     if (!r.ok || !r.data) {
       await log("error", "trade", `Pending order failed: ${symbol} ${ptype}`, { error: r.error });
@@ -189,25 +208,29 @@ export async function POST(req: Request) {
     const fillPrice = r.data.price || price;
 
     // 7) Persist to PendingOrder table.
+    //    On a ticket collision (retry, or a mock-bridge ticket counter reset),
+    //    refresh the existing row instead of silently dropping the write.
+    const rowData = {
+      symbol,
+      type: ptype,
+      lots,
+      price: fillPrice,
+      sl,
+      tp,
+      expiration: expirationSec ? new Date(expirationSec * 1000) : null,
+      status: "ACTIVE",
+      strategy: body.strategy ?? null,
+      aiProvider: body.aiProvider ?? null,
+      aiModel: body.aiModel ?? null,
+    };
     try {
-      await db.pendingOrder.create({
-        data: {
-          ticket,
-          symbol,
-          type: ptype,
-          lots,
-          price: fillPrice,
-          sl,
-          tp,
-          expiration: body.expiration ? new Date(body.expiration * 1000) : null,
-          status: "ACTIVE",
-          strategy: body.strategy ?? null,
-          aiProvider: body.aiProvider ?? null,
-          aiModel: body.aiModel ?? null,
-        },
-      });
+      await db.pendingOrder.create({ data: { ticket, ...rowData } });
     } catch {
-      // ticket may already exist on retry; ignore
+      await db.pendingOrder
+        .update({ where: { ticket }, data: rowData })
+        .catch(() => {
+          // ignore — the bridge order is still placed and returned above
+        });
     }
 
     await log("info", "trade", `Pending order placed: ${symbol} ${ptype} ${lots} @ ${fillPrice}`, { ticket, sl, tp });

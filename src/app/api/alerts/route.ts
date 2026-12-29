@@ -50,8 +50,10 @@ export async function POST(req: Request) {
 
 export async function DELETE(req: Request) {
   try {
+    // Accept ?id= query param (PriceAlerts UI) or JSON body {id} (API clients).
+    const url = new URL(req.url);
     const body = (await req.json().catch(() => ({}))) as DeleteBody;
-    const id = Number(body.id);
+    const id = Number(body.id ?? url.searchParams.get("id"));
     if (!Number.isFinite(id) || id <= 0) {
       return NextResponse.json({ error: "id required" }, { status: 400 });
     }

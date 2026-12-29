@@ -197,10 +197,20 @@ export function SecurityForm() {
 
   const removePin = async () => {
     if (!confirm("Remove PIN? Order execution will no longer require a PIN.")) return;
+    // The DELETE endpoint requires the current PIN as proof of ownership.
+    const pin = prompt("Enter your current PIN to confirm removal:") ?? "";
+    if (!pin) {
+      toast.error("PIN is required to remove it");
+      return;
+    }
     setPinBusy(true);
     const t = toast.loading("Removing PIN...");
     try {
-      const r = await fetch("/api/pin", { method: "DELETE" });
+      const r = await fetch("/api/pin", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin }),
+      });
       const data = await r.json();
       if (data.ok) {
         toast.success("PIN removed", { id: t });

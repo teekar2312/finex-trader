@@ -4,7 +4,7 @@ import { getSettings } from "@/lib/settings";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(_req?: Request) {
   const s = await getSettings();
   const enabled = s.session.enabledSessions;
   const enabledOv = s.session.enabledOverlaps;

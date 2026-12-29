@@ -100,9 +100,10 @@ export const POST = withErrorTracking(async (req: Request) => {
     return NextResponse.json({ ok: false, error: result.error, provider, model: result.model, latencyMs: result.latencyMs }, { status: 502 });
   }
 
-  // persist signal
+  // persist signal (capture id so the UI can rate it via /api/ai/feedback)
+  let signalId: number | null = null;
   try {
-    await db.signal.create({
+    const created = await db.signal.create({
       data: {
         symbol,
         action: result.signal.action,
@@ -117,6 +118,7 @@ export const POST = withErrorTracking(async (req: Request) => {
         model: result.model,
       },
     });
+    signalId = created.id;
   } catch {
     // ignore
   }
@@ -130,6 +132,7 @@ export const POST = withErrorTracking(async (req: Request) => {
     return NextResponse.json({
       ok: false,
       error: `AI confidence ${result.signal.confidence}% below threshold ${threshold}%`,
+      signalId,
       provider,
       model: result.model,
       latencyMs: result.latencyMs,
@@ -141,6 +144,7 @@ export const POST = withErrorTracking(async (req: Request) => {
 
   return NextResponse.json({
     ok: true,
+    signalId,
     signal: result.signal,
     provider,
     model: result.model,

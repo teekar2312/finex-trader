@@ -411,6 +411,8 @@ export interface BacktestStats {
 export interface AiPerformanceReport {
   rows: AiPerformanceRow[];
   bestModel: AiPerformanceRow | null;
+  /** Alias of bestModel — the field the UI banner reads. */
+  bestThisWeek?: AiPerformanceRow | null;
 }
 
 export interface PendingOrderRow {
